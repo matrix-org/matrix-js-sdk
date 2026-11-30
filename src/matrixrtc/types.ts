@@ -34,7 +34,8 @@ export interface EncryptionKeyEntry {
 /**
  * Information on a participant.
  *
- * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
 export type ParticipantDeviceInfo = {
     userId: string;
@@ -75,7 +76,8 @@ export interface EncryptionKeysEventContent {
 /**
  * The content of an `m.rtc.encryption_key` to-device event.
  *
- * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
 export interface RTCEncryptionKeyToDeviceEventContent {
     /** The ID of the room that the slot is located in. */
@@ -101,7 +103,8 @@ export interface RTCEncryptionKeyToDeviceEventContent {
 /**
  * The content of an `io.element.call.encryption_keys` to-device event.
  *
- * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
 export interface EncryptionKeysToDeviceEventContent {
     /** The ID of the room that the slot is located in. */
@@ -145,7 +148,8 @@ export interface EncryptionKeysToDeviceEventContent {
 /**
  * The key material shared in an `m.rtc.encryption_key` to-device event.
  *
- * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
 export interface RTCEncryptionKeyMediaKey {
     /**
@@ -177,7 +181,8 @@ export type RTCNotificationType = "ring" | "notification";
  * May be any string, although `"m.audio"` and `"m.video"` are the stable values
  * specified in MSC4196.
  *
- * @experimental Part of [MSC4196](https://github.com/matrix-org/matrix-spec-proposals/pull/4196).
+ * @experimental Part of [MSC4196](https://github.com/matrix-org/matrix-spec-proposals/pull/4196),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
 export type RTCCallIntent = "m.audio" | "m.video" | (string & {});
 

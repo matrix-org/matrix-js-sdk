@@ -168,20 +168,24 @@ export enum EventType {
     // MatrixRTC events
 
     /**
-     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+     * which is merged but the MatrixRTC implementation as a whole is still settling.
      */
     RTCSlot = "org.matrix.msc4143.rtc.slot",
     /**
-     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+     * which is merged but the MatrixRTC implementation as a whole is still settling.
      * @deprecated Use {@link EventType.RTCMembershipStable} instead.
      */
     RTCMembership = "org.matrix.msc4143.rtc.member",
     /**
-     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+     * which is merged but the MatrixRTC implementation as a whole is still settling.
      */
     RTCMembershipStable = "m.rtc.member",
     /**
-     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+     * which is merged but the MatrixRTC implementation as a whole is still settling.
      */
     RTCEncryptionKey = "m.rtc.encryption_key",
     /**
