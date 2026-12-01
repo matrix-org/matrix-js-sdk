@@ -121,7 +121,7 @@ export class CallMembership {
         if (sender === undefined) throw new Error("matrixEvent is missing sender field");
         try {
             // Event types are strictly checked here.
-            if (evType === EventType.RTCMembership && checkRtcMembershipData(data, sender)) {
+            if (evType === EventType.RTCMembershipStable && checkRtcMembershipData(data, sender)) {
                 return { kind: MembershipKind.RTC, data };
             } else if (evType === EventType.GroupCallMemberPrefix && checkSessionsMembershipData(data)) {
                 return { kind: MembershipKind.Session, data };
@@ -376,6 +376,16 @@ export class CallMembership {
      */
     public get memberId(): string {
         return getMemberId(this.membershipData, this.matrixEventData.sender);
+    }
+
+    /**
+     * Whether this membership is based on a sticky event rather than a legacy state event.
+     *
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+     * which is merged but the MatrixRTC implementation as a whole is still settling.
+     */
+    public get isSticky(): boolean {
+        return this.membershipData.kind === MembershipKind.RTC;
     }
 
     public createdTs(): number {
