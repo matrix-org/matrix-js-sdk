@@ -634,7 +634,12 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
         const authData = { public_key: pubKey.publicKeyBase64 };
 
         await signObject(authData);
-        // No OlmMachine call before this request, so check explicitly to avoid creating a backup after stop.
+
+        // `signObject` already has a check for client shutdown, but `signObject` is asynchronous so we
+        // could race.
+        //
+        // So, add another check on `.stopped` to avoid creating a new backup (which we will be unable
+        // to use) if the client has started shutting down since `signObject` checked.
         if (this.stopped) throw new ClientStoppedError();
 
         const backupData: NewKeyBackupInfo = {
@@ -699,7 +704,7 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
      * @param version - The backup version to delete.
      */
     public async deleteKeyBackupVersion(version: string): Promise<void> {
-        // No OlmMachine call before this request, so check explicitly to avoid deleting a backup after stop.
+        // Avoid deleting backups if the client is shutting down.
         if (this.stopped) throw new ClientStoppedError();
         this.logger.debug(`deleteKeyBackupVersion v:${version}`);
         const path = encodeUri("/room_keys/version/$version", { $version: version });
