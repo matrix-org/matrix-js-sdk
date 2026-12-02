@@ -19,7 +19,7 @@ limitations under the License.
 // `expect` is allowed in helper functions which are called within `test`/`it` blocks
 /* eslint-disable @vitest/no-standalone-expect */
 
-import MockHttpBackend from "matrix-mock-request";
+import MockHttpBackend from "./test-utils/HttpBackend";
 
 import type { IDeviceKeys, IOneTimeKey } from "../src/@types/crypto";
 import type { IE2EKeyReceiver } from "./test-utils/E2EKeyReceiver";
@@ -38,7 +38,7 @@ import { type ISyncResponder } from "./test-utils/SyncResponder";
 /**
  * Wrapper for a MockStorageApi, MockHttpBackend and MatrixClient
  *
- * @deprecated Avoid using this; it is tied too tightly to matrix-mock-request and is generally inconvenient to use.
+ * @deprecated Avoid using this; it is tied too tightly to the flush-based HttpBackend and is generally inconvenient to use.
  *    Instead, construct a MatrixClient manually, use fetch-mock to intercept the HTTP requests, and
  *    use things like {@link E2EKeyReceiver} and {@link SyncResponder} to manage the requests.
  */
@@ -64,7 +64,7 @@ export class TestClient implements IE2EKeyReceiver, ISyncResponder {
             userId: userId,
             accessToken: accessToken,
             deviceId: deviceId,
-            fetchFn: this.httpBackend.fetchFn as typeof globalThis.fetch,
+            fetchFn: this.httpBackend.fetchFn,
             ...options,
         };
         this.client = createClient(fullOptions);

@@ -182,8 +182,10 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  expect: 30.5.2
+  shell-quote@1: ^1.11.0
   minimatch@10: ^11.0.10
+
+packageExtensionsChecksum: sha256-2aXTpqzp9pdW9UYlZ/QcEd+IsWDXtwLPKN7pQLb008c=
 
 patchedDependencies:
   typedoc@0.28.20: 8bf9e45413500b6dde1a2727697033f7c0cd8a277206a46d6fb87f6cbdb86575
@@ -313,9 +315,6 @@ importers:
       lint-staged:
         specifier: ^17.6.0
         version: 17.6.3
-      matrix-mock-request:
-        specifier: ^2.6.0
-        version: 2.6.0
       oxfmt:
         specifier: ^0.80.0
         version: 0.80.0
@@ -2181,8 +2180,8 @@ packages:
     resolution: {integrity: sha512-ob8P0VbyEjcLG2ycNYmzYhZj65kkcN5b7tt5moGhTq3rkXtuU8MB+i0GIzPtLnSHVF2DkK4M+nQRojDvsOGVJw==}
     engines: {node: 18 || 20 || >=22}
 
-  graceful-fs@4.2.11:
-    resolution: {integrity: sha512-RbJ5/jmFcNNCcDV5o9eTnBLJ/HszWV0P73bc+Ff4nS/rJj+YaS6IGyiOL0VoBYX+l1Wrl3k63h/KrH+nhJ0XvQ==}
+  graceful-fs@4.2.12:
+    resolution: {integrity: sha512-iuyGF2E4oafQfPsRrG2wtY2ILupMhvtdrhzrxB+0VcjsPpSPttpfYdjnGFGsTi5MaJFjI1jOKHPQ6UTbTj9TAw==}
 
   happy-dom@21.0.4:
     resolution: {integrity: sha512-tFm+GaLBgo6o0awHnvHaNoraVo27qJ+2tZEtZ+cIa08hXbeitrxAJajLI05hsUy/2/YTKcUjQYzHe5mCcraLBw==}
@@ -2358,9 +2357,6 @@ packages:
 
   matrix-events-sdk@0.0.1:
     resolution: {integrity: sha512-1QEOsXO+bhyCroIe2/A5OwaxHvBm7EsSQ46DEDn8RBIfQwN5HWBpFvyWWR4QY0KHPPnnJdI99wgRiAl7Ad5qaA==}
-
-  matrix-mock-request@2.6.0:
-    resolution: {integrity: sha512-D0n+FsoMvHBrBoo60IeGhyrNoCBdT8n+Wl+LMW+k5aR+k9QAxqGopPzJNk1tqeaJLFUhmvYLuNc8/VBKRpPy+Q==}
 
   matrix-widget-api@1.20.0:
     resolution: {integrity: sha512-qwFP37rgns7mPesM5/vvZgknzb+kvyRB5BISv5sCuBxsGMceMr+Kogf7OkjRxBXdMCPBFuf6gIuYRe5S+lpzQw==}
@@ -3639,6 +3635,7 @@ snapshots:
 
   '@fetch-mock/vitest@0.2.18(vitest@5.1.2)':
     dependencies:
+      expect: 30.5.2
       fetch-mock: 12.6.0
       vitest: 5.1.2(@types/node@22.20.7)(@vitest/coverage-v8@5.1.2)(@vitest/ui@5.1.2)(happy-dom@21.0.4)(vite@8.3.3(@types/node@22.20.7)(jiti@2.7.0)(yaml@2.9.1))
 
@@ -4403,7 +4400,7 @@ snapshots:
       minipass: 7.1.3
       path-scurry: 3.0.0
 
-  graceful-fs@4.2.11: {}
+  graceful-fs@4.2.12: {}
 
   happy-dom@21.0.4:
     dependencies:
@@ -4446,7 +4443,7 @@ snapshots:
       '@jest/types': 30.5.1
       '@types/stack-utils': 2.0.3
       chalk: 4.1.2
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
       jest-util: 30.5.1
       picomatch: 4.0.7
       pretty-format: 30.5.1
@@ -4468,7 +4465,7 @@ snapshots:
       '@types/node': 22.20.7
       chalk: 4.1.2
       ci-info: 4.5.0
-      graceful-fs: 4.2.11
+      graceful-fs: 4.2.12
       picomatch: 4.0.7
 
   jiti@2.7.0: {}
@@ -4584,10 +4581,6 @@ snapshots:
       uc.micro: 2.1.0
 
   matrix-events-sdk@0.0.1: {}
-
-  matrix-mock-request@2.6.0:
-    dependencies:
-      expect: 30.5.2
 
   matrix-widget-api@1.20.0:
     dependencies:

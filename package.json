@@ -98,7 +98,6 @@
         "husky": "^9.1.7",
         "knip": "^6.41.0",
         "lint-staged": "^17.6.0",
-        "matrix-mock-request": "^2.6.0",
         "oxfmt": "^0.80.0",
         "oxlint": "^1.88.0",
         "oxlint-tsgolint": "^7.0.2004",
