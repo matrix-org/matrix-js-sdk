@@ -1,5 +1,4 @@
 overrides:
-    expect: 30.5.2
     # https://github.com/advisories/GHSA-pqg4-j6r4-53mv
     shell-quote@1: ^1.11.0
 
@@ -9,3 +8,9 @@ allowBuilds:
 minimumReleaseAgeExclude:
     - "@matrix-org/*"
     - matrix-widget-api@1.20.0
+
+packageExtensions:
+    # @fetch-mock/vitest imports types from `expect` without declaring it as a dependency
+    "@fetch-mock/vitest":
+        dependencies:
+            expect: ^30.5.2

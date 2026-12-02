@@ -16,7 +16,7 @@ limitations under the License.
 
 import { fail } from "node:assert";
 
-import type MockHttpBackend from "matrix-mock-request";
+import type MockHttpBackend from "../test-utils/HttpBackend";
 import {
     SlidingSync,
     SlidingSyncEvent,
