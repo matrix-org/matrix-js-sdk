@@ -10,7 +10,6 @@ import {
     type MatrixCall,
     setTracksEnabled,
     createNewMatrixCall,
-    CallError,
 } from "./call.ts";
 import { type RoomMember } from "../models/room-member.ts";
 import { type Room } from "../models/room.ts";
@@ -1073,7 +1072,7 @@ export class GroupCall extends TypedEventEmitter<
                                     e,
                                 );
 
-                                if (e instanceof CallError && e.code === GroupCallErrorCode.UnknownDevice) {
+                                if (e instanceof GroupCallError && e.code === GroupCallErrorCode.UnknownDevice) {
                                     this.emit(GroupCallEvent.Error, e);
                                 } else {
                                     this.emit(
