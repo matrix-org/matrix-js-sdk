@@ -72,6 +72,7 @@ import {
     type KeyBackupInfo,
     type NewKeyBackupInfo,
     type VerificationRequest,
+    type X509SignFnOptions,
 } from "../../../src/crypto-api";
 import * as testData from "../../test-utils/crypto-test-data";
 import { E2EKeyReceiver } from "../../test-utils/E2EKeyReceiver";
@@ -160,7 +161,8 @@ describe("initRustCrypto", () => {
         const storeKey = new Uint8Array(32);
         const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
         const caCertsPem = "MY_PEM etc...";
-        const x509Signer = async (item: Uint8Array) => {
+        const x509Signer = async (item: Uint8Array, opts: X509SignFnOptions) => {
+            opts.certMatchesUserId("@alice:localhost", "");
             return {
                 signature_bytes: item,
                 certificate_chain: "CHAIN",
@@ -192,9 +194,14 @@ describe("initRustCrypto", () => {
             mockStore,
             logger,
             caCertsPem,
-            x509Signer,
+            expect.anything(),
             x509Validity,
         );
+
+        // The sign function is wrapped, to add a X509SignFnOptions param
+        const wrappedSignFn = vi.mocked(OlmMachine.initFromStore).mock.calls[0][5];
+        const signResult = await wrappedSignFn!(new Uint8Array(5));
+        expect(signResult.certificate_chain).toEqual("CHAIN");
     });
 
     it("suppresses the storePassphrase and storeKey if storePrefix is unset", async () => {
