@@ -72,6 +72,7 @@ import {
     type KeyBackupInfo,
     type NewKeyBackupInfo,
     type VerificationRequest,
+    type X509SignFnOptions,
 } from "../../../src/crypto-api";
 import * as testData from "../../test-utils/crypto-test-data";
 import { E2EKeyReceiver } from "../../test-utils/E2EKeyReceiver";
@@ -160,7 +161,7 @@ describe("initRustCrypto", () => {
         const storeKey = new Uint8Array(32);
         const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
         const caCertsPem = "MY_PEM etc...";
-        const x509Signer = async (item: Uint8Array) => {
+        const x509Signer = async (item: Uint8Array, opts: X509SignFnOptions) => {
             return {
                 signature_bytes: item,
                 certificate_chain: "CHAIN",

@@ -27,7 +27,7 @@ import {
     migrateLegacyLocalTrustIfNeeded,
     migrateRoomSettingsFromLegacyCrypto,
 } from "./libolm_migration.ts";
-import { type CryptoCallbacks } from "../crypto-api/index.ts";
+import { type CryptoCallbacks, type X509SignFn, type X509ValidityFn } from "../crypto-api/index.ts";
 import { ClientStoppedError } from "../errors.ts";
 
 /**
@@ -111,18 +111,14 @@ export interface InitRustCryptoArgs {
      * this user as verified without manual verification taking place. If you
      * supply this you must also supply {@link InitRustCryptoArgs#x509Validity}.
      */
-    x509Signer?: (item: Uint8Array) => Promise<{
-        signature_bytes: Uint8Array;
-        certificate_chain: string;
-        signature_scheme: "RsaPssSha512";
-    }>;
+    x509Signer?: X509SignFn;
 
     /**
      * Optional function returning the validity period of the X.509 certificate
      * used for signing, as the number of milliseconds since the Unix epoch. If
      * you supply this you must also supply {@link InitRustCryptoArgs#x509Signer}.
      */
-    x509Validity?: () => number;
+    x509Validity?: X509ValidityFn;
 }
 
 /**
@@ -196,13 +192,19 @@ async function initOlmMachine(
 ): Promise<RustCrypto> {
     logger.debug("Init OlmMachine");
 
+    /* If we are given an x509Signer, we will need to wrap it, to pass in a utility class */
+    let wrappedX509Signer: RustSdkCryptoJs.X509SignFn | undefined;
+    if (x509Signer) {
+        wrappedX509Signer = (msg): Promise<RustSdkCryptoJs.X509SignerResult> => x509Signer(msg, { certMatchesUserId });
+    }
+
     const olmMachine = await RustSdkCryptoJs.OlmMachine.initFromStore(
         new RustSdkCryptoJs.UserId(userId),
         new RustSdkCryptoJs.DeviceId(deviceId),
         storeHandle,
         logger,
         caCertsPem,
-        x509Signer,
+        wrappedX509Signer,
         x509Validity,
     );
 
@@ -321,4 +323,15 @@ async function initOlmMachine(
     }
 
     return rustCrypto;
+}
+
+/**
+ * Parse the given PEM-encoded certificate, and determine if it matches the
+ * given User ID.
+ *
+ * Returns `false` for unparseable certificates.
+ */
+function certMatchesUserId(userId: string, certificatePem: string): boolean {
+    const wrappedUser = new RustSdkCryptoJs.UserId(userId);
+    return RustSdkCryptoJs.x509CertMatchesUserId(wrappedUser, certificatePem);
 }
