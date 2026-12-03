@@ -1285,10 +1285,9 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
         }
 
         try {
-            const [request, outgoingRequest]: [RustSdkCryptoJs.VerificationRequest, RustSdkCryptoJs.ToDeviceRequest] =
-                await userIdentity.requestVerification(
-                    this._supportedVerificationMethods.map(verificationMethodIdentifierToMethod),
-                );
+            const [request, outgoingRequest] = await userIdentity.requestVerification(
+                this._supportedVerificationMethods.map(verificationMethodIdentifierToMethod),
+            );
             await this.outgoingRequestProcessor.makeOutgoingRequest(outgoingRequest);
             return this.makeVerificationRequest(request);
         } finally {
@@ -1479,7 +1478,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
         const userSignatures = sigs.get(this.userId) || {};
 
         const canonalizedJson = anotherjson.stringify(obj);
-        const signatures: RustSdkCryptoJs.Signatures = await this.olmMachine.sign(canonalizedJson);
+        const signatures: RustSdkCryptoJs.Signatures = await this.getOlmMachineOrThrow().sign(canonalizedJson);
 
         const map = JSON.parse(signatures.asJSON());
 
@@ -2277,7 +2276,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
     public async pushSecretToVerifiedDevices(name: string): Promise<void> {
         const logger = new LogSpan(this.logger, "pushSecretToVerifiedDevices");
         await this.keyClaimManager.ensureSessionsForUsers(logger, [new RustSdkCryptoJs.UserId(this.userId)]);
-        await this.olmMachine.pushSecretToVerifiedDevices(name);
+        await this.getOlmMachineOrThrow().pushSecretToVerifiedDevices(name);
         this.outgoingRequestsManager.doProcessOutgoingRequests().catch((e) => {
             logger.warn("pushSecretToVerifiedDevices: Error processing outgoing requests", e);
         });

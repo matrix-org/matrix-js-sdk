@@ -635,6 +635,13 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
 
         await signObject(authData);
 
+        // `signObject` already has a check for client shutdown, but `signObject` is asynchronous so we
+        // could race.
+        //
+        // So, add another check on `.stopped` to avoid creating a new backup (which we will be unable
+        // to use) if the client has started shutting down since `signObject` checked.
+        if (this.stopped) throw new ClientStoppedError();
+
         const backupData: NewKeyBackupInfo = {
             algorithm: pubKey.algorithm,
             auth_data: authData,
@@ -697,6 +704,8 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
      * @param version - The backup version to delete.
      */
     public async deleteKeyBackupVersion(version: string): Promise<void> {
+        // Avoid deleting backups if the client is shutting down.
+        if (this.stopped) throw new ClientStoppedError();
         this.logger.debug(`deleteKeyBackupVersion v:${version}`);
         const path = encodeUri("/room_keys/version/$version", { $version: version });
         await this.http.authedRequest<void>(Method.Delete, path, undefined, undefined, {

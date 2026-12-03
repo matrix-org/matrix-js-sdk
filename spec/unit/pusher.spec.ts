@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import MockHttpBackend from "matrix-mock-request";
+import MockHttpBackend from "../test-utils/HttpBackend";
 
 import { MatrixClient, PUSHER_ENABLED } from "../../src/matrix";
 import { mkPusher } from "../test-utils/test-utils";
@@ -35,7 +35,7 @@ describe("Pushers", () => {
         client = new MatrixClient({
             baseUrl: "https://my.home.server",
             accessToken: "my.access.token",
-            fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+            fetchFn: httpBackend.fetchFn,
         });
     });
 
