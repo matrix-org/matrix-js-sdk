@@ -443,7 +443,7 @@ function getErrorName(e: unknown): unknown {
 
 function isRecoverableError(e: unknown): boolean {
     const name = getErrorName(e);
-    return name === "AbortError" || name === "UnknownError" || name === "InvalidStateError";
+    return name === "AbortError" || name === "InvalidStateError";
 }
 
 type DegradableFn<A extends Array<any>, T> = (...args: A) => Promise<T>;

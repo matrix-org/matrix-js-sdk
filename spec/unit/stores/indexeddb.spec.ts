@@ -65,9 +65,9 @@ describe("IndexedDBStore", () => {
         await store.setOutOfBandMembers(roomId, [member1]);
         expect(await store.getOutOfBandMembers(roomId)).toHaveLength(1);
 
-        // Simulate a broken IDB (non-recoverable error)
+        // Simulate a corrupt IDB (UnknownError still degrades)
         (store.backend as LocalIndexedDBStoreBackend)["db"]!.transaction = (): IDBTransaction => {
-            throw new TypeError("Failed to execute 'transaction' on 'IDBDatabase'");
+            throw new DOMException("Internal error opening backing store", "UnknownError");
         };
 
         expect(await store.getOutOfBandMembers(roomId)).toHaveLength(1);
@@ -414,16 +414,13 @@ describe("IndexedDBStore", () => {
             account_data: { events: [] },
         });
         const forceClose = (db: IDBDatabase) => (forceCloseDatabase as unknown as (d: IDBDatabase) => void)(db);
-        const abortOnce = (proto: any, method: string, afterSuccess = false, errorName?: string) => {
+        const abortOnce = (proto: any, method: string, afterSuccess = false) => {
             const orig = proto[method];
             vi.spyOn(proto, method).mockImplementationOnce(function (this: any, ...args: any[]) {
                 const req: IDBRequest = orig.apply(this, args);
                 const txn: IDBTransaction = this.transaction ?? this.objectStore.transaction;
                 if (afterSuccess) {
-                    req.addEventListener("success", () => {
-                        txn.abort();
-                        if (errorName) Object.defineProperty(txn, "error", { value: new DOMException("", errorName) });
-                    });
+                    req.addEventListener("success", () => txn.abort());
                 } else {
                     txn.abort();
                 }
@@ -465,7 +462,7 @@ describe("IndexedDBStore", () => {
             );
             store.storeUser(user);
 
-            abortOnce(IDBObjectStore.prototype, "put", true, "UnknownError");
+            abortOnce(IDBObjectStore.prototype, "put", true);
             await store.setSyncData(syncResp("aborted"));
             await store.save(true);
 
