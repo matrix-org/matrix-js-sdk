@@ -79,7 +79,13 @@ import {
     type UploadOpts,
     type UploadResponse,
 } from "./http-api/index.ts";
-import { type SyncUserProfile, User, UserEvent, type UserEventHandlerMap } from "./models/user.ts";
+import {
+    type SyncUserProfile,
+    User,
+    UserEvent,
+    type UserEventHandlerMap,
+    type UserProfileMetadata,
+} from "./models/user.ts";
 import { getHttpUriForMxc } from "./content-repo.ts";
 import { SearchResult } from "./models/search-result.ts";
 import { type IIdentityServerProvider } from "./@types/IIdentityServerProvider.ts";
@@ -162,7 +168,7 @@ import { type EventMapper, eventMapperFor, type MapperOpts } from "./event-mappe
 import { secureRandomString } from "./randomstring.ts";
 import { DEFAULT_TREE_POWER_LEVELS_TEMPLATE, MSC3089TreeSpace } from "./models/MSC3089TreeSpace.ts";
 import { type ISignatures } from "./@types/signed.ts";
-import { type IStore } from "./store/index.ts";
+import { getUserProfileCacheEntry, type IStore } from "./store/index.ts";
 import {
     type IEventWithRoomId,
     type ISearchRequestBody,
@@ -1323,7 +1329,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     protected ongoingScrollbacks: { [roomId: string]: { promise?: Promise<Room>; errorTs?: number } } = {};
     protected notifTimelineSet: EventTimelineSet | null = null;
     protected readonly stickyEventSendQueue = new StickyEventSendQueue();
-    protected readonly extendedProfileTimestamps = new Map<string, Map<string, number>>();
 
     /**
      * Legacy crypto store used for migration from the legacy crypto to the rust crypto
@@ -1540,6 +1545,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             return;
         }
         this.clientRunning = true;
+        this.clientOpts = opts ?? {};
 
         this.on(ClientEvent.Sync, this.startMatrixRTC);
 
@@ -1580,7 +1586,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             );
         }
 
-        this.clientOpts = opts ?? {};
         if (this.clientOpts.slidingSync) {
             this.syncApi = new SlidingSyncSdk(
                 this.clientOpts.slidingSync,
@@ -1662,7 +1667,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
         this.cachedRtcTransports.stop();
         this.cachedWellKnown.stop();
-        this.extendedProfileTimestamps.clear();
     }
 
     /**
@@ -1679,8 +1683,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         if (this.clientRunning) {
             throw new Error("Cannot clear stores while client is running");
         }
-
-        this.extendedProfileTimestamps.clear();
 
         const promises: Promise<void>[] = [];
 
@@ -7896,34 +7898,46 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         );
     }
 
+    private isExtendedProfileFieldSynced(key: string): boolean {
+        if (this.clientOpts?.unstableMSC4429SyncUserProfileFields?.includes(key)) {
+            return true;
+        }
+        const filterDef = this.clientOpts?.filter?.getDefinition();
+        return Boolean(
+            filterDef?.profile_fields?.ids?.includes(key) ||
+            filterDef?.["org.matrix.msc4429.profile_fields"]?.ids?.includes(key),
+        );
+    }
+
+    private async removeCachedExtendedProfileProperty(userId: string, key: string): Promise<void> {
+        const latestEntry = await getUserProfileCacheEntry(this.store, userId);
+        if (!latestEntry?.profile || !Object.hasOwn(latestEntry.profile, key)) {
+            return;
+        }
+        const { [key]: _deleted, ...remainingProfile } = latestEntry.profile;
+        const remainingMetadata: UserProfileMetadata = { ...latestEntry.metadata };
+        delete remainingMetadata[key];
+        await this.store.storeUserProfiles(
+            new Map([[userId, remainingProfile]]),
+            new Map([[userId, remainingMetadata]]),
+        );
+    }
+
     /**
      * Fetch a specific key from the user's *extended* profile by checking local cache (which is updated from
-     * the sync) and querying the server if no data is cached locally.
+     * the sync) and querying the server if no data is cached locally or if a fetched entry has expired.
      *
      * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
      * @param userId The user ID to fetch the profile of.
      * @param key The key of the property to fetch.
+     * @param maxAgeMs Maximum age in milliseconds before a cached fetched property is considered stale and refetched.
+     *     Defaults to {@link EXTENDED_PROFILE_CACHE_TTL_MS}. Pass `0` to force a fresh fetch from the server.
+     *     Properties received via `/sync` (MSC4429) ignore this TTL while sync is enabled for that field
+     *     (unless `maxAgeMs <= 0`).
      * @returns The property value, or `undefined` if the key was not set OR the profile could not be found.
      *
      * @throws An error if the server does not support MSC4133.
      */
-    private getExtendedProfileTimestamp(userId: string, key: string): number | undefined {
-        return this.extendedProfileTimestamps.get(userId)?.get(key);
-    }
-
-    private setExtendedProfileTimestamp(userId: string, key: string, timestamp: number): void {
-        let userTimestamps = this.extendedProfileTimestamps.get(userId);
-        if (!userTimestamps) {
-            userTimestamps = new Map();
-            this.extendedProfileTimestamps.set(userId, userTimestamps);
-        }
-        userTimestamps.set(key, timestamp);
-    }
-
-    private deleteExtendedProfileTimestamp(userId: string, key: string): void {
-        this.extendedProfileTimestamps.get(userId)?.delete(key);
-    }
-
     public async getExtendedProfileProperty(
         userId: string,
         key: string,
@@ -7934,14 +7948,18 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
         // NOTE: We only read individual keys from a cached profile as we don't have the full profile
         // cached, only the keys that the user has configured via their sync filter or previously fetched.
-        const storedProfile = await this.store.getUserProfile(userId);
-        const timestamp = this.getExtendedProfileTimestamp(userId, key);
-        const isExpired = timestamp !== undefined ? Date.now() - timestamp >= maxAgeMs : maxAgeMs === 0;
+        const storedEntry = await getUserProfileCacheEntry(this.store, userId);
+        const storedProfile = storedEntry?.profile;
+        const keyMeta =
+            storedEntry?.metadata && Object.hasOwn(storedEntry.metadata, key) ? storedEntry.metadata[key] : undefined;
+        const isSynced = Boolean(keyMeta?.fromSync) && this.isExtendedProfileFieldSynced(key);
+        const isExpired =
+            maxAgeMs <= 0 ||
+            (!isSynced &&
+                maxAgeMs !== Infinity &&
+                (keyMeta?.timestamp === undefined || Date.now() - keyMeta.timestamp >= maxAgeMs));
 
-        if (storedProfile?.[key] !== undefined && !isExpired) {
-            if (timestamp === undefined) {
-                this.setExtendedProfileTimestamp(userId, key, Date.now());
-            }
+        if (storedProfile && Object.hasOwn(storedProfile, key) && storedProfile[key] !== undefined && !isExpired) {
             return storedProfile[key];
         }
         let profile: SyncUserProfile;
@@ -7958,31 +7976,31 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         } catch (e) {
             if (e instanceof MatrixError && e.httpStatus === 404 && e.errcode === "M_NOT_FOUND") {
                 // The key is not set on the profile (or the profile does not exist).
-                this.deleteExtendedProfileTimestamp(userId, key);
-                if (storedProfile && key in storedProfile) {
-                    const { [key]: _deleted, ...remainingProfile } = storedProfile;
-                    await this.store.storeUserProfiles(new Map([[userId, remainingProfile]]));
-                }
+                await this.removeCachedExtendedProfileProperty(userId, key);
                 return undefined;
             }
             throw e;
         }
 
-        // write through to the cache
-        this.setExtendedProfileTimestamp(userId, key, Date.now());
-        await this.store.storeUserProfiles(
-            new Map([
-                [
-                    userId,
-                    {
-                        ...storedProfile,
-                        ...profile,
-                    },
-                ],
-            ]),
-        );
+        const fetchedValue = Object.hasOwn(profile, key) ? profile[key] : undefined;
+        if (fetchedValue === undefined) {
+            await this.removeCachedExtendedProfileProperty(userId, key);
+            return undefined;
+        }
 
-        return profile[key];
+        // Write through to the cache using the latest store entry so concurrent /sync or fetches are preserved.
+        const latestEntry = await getUserProfileCacheEntry(this.store, userId);
+        const mergedProfile: SyncUserProfile = {
+            ...latestEntry?.profile,
+            ...profile,
+        };
+        const mergedMetadata: UserProfileMetadata = {
+            ...latestEntry?.metadata,
+            [key]: { timestamp: Date.now(), fromSync: false },
+        };
+        await this.store.storeUserProfiles(new Map([[userId, mergedProfile]]), new Map([[userId, mergedMetadata]]));
+
+        return fetchedValue;
     }
 
     /**

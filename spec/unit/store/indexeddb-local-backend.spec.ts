@@ -17,7 +17,7 @@ limitations under the License.
 import "fake-indexeddb/auto";
 
 import { LocalIndexedDBStoreBackend } from "../../../src/store/indexeddb-local-backend";
-import type { SyncUserProfile } from "../../../src/models/user";
+import type { SyncUserProfile, UserProfileMetadata } from "../../../src/models/user";
 import type { IMinimalEvent, ISyncResponse } from "../../../src/sync-accumulator";
 import type { UserTuple } from "../../../src/store/indexeddb-backend";
 
@@ -60,8 +60,26 @@ describe("LocalIndexedDBStoreBackend", () => {
         await backend.storeUserProfiles(new Map([[userId, profile]]));
 
         await expect(backend.getUserProfile(userId)).resolves.toEqual(profile);
-        backend.removeUserProfiles([userId]);
+        await backend.removeUserProfiles([userId]);
         await expect(backend.getUserProfile(userId)).resolves.toBeUndefined();
+        await expect(backend.getUserProfileWithMetadata(userId)).resolves.toBeUndefined();
+    });
+
+    it("stores and retrieves user profile metadata externally from profile content", async () => {
+        const userId = "@alice:example.org";
+        const profile: SyncUserProfile = {
+            "displayname": "Alice",
+            "m.status": { text: "Online" },
+        };
+        const metadata: UserProfileMetadata = {
+            "displayname": { timestamp: 12345, fromSync: false },
+            "m.status": { timestamp: 67890, fromSync: true },
+        };
+
+        await backend.storeUserProfiles(new Map([[userId, profile]]), new Map([[userId, metadata]]));
+
+        await expect(backend.getUserProfile(userId)).resolves.toEqual(profile);
+        await expect(backend.getUserProfileWithMetadata(userId)).resolves.toEqual({ profile, metadata });
     });
 
     describe("syncToDatabase", () => {

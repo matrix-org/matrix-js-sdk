@@ -18,7 +18,13 @@ import { type IMinimalEvent, type ISyncData, type ISyncResponse, SyncAccumulator
 import { deepCopy, promiseTry } from "../utils.ts";
 import { exists as idbExists } from "../indexeddb-helpers.ts";
 import { logger } from "../logger.ts";
-import type { SyncUserProfile, IStateEventWithRoomId, IStoredClientOpts } from "../matrix.ts";
+import type {
+    SyncUserProfile,
+    UserProfileCacheEntry,
+    UserProfileMetadata,
+    IStateEventWithRoomId,
+    IStoredClientOpts,
+} from "../matrix.ts";
 import { type ISavedSync } from "./index.ts";
 import { type IIndexedDBBackend, type UserTuple } from "./indexeddb-backend.ts";
 import { type IndexedToDeviceBatch, type ToDeviceBatchWithTxnId } from "../models/ToDeviceMessage.ts";
@@ -625,20 +631,36 @@ export class LocalIndexedDBStoreBackend implements IIndexedDBBackend {
     }
 
     public async getUserProfile(userId: string): Promise<SyncUserProfile | undefined> {
+        return (await this.getUserProfileWithMetadata(userId))?.profile;
+    }
+
+    public async getUserProfileWithMetadata(userId: string): Promise<UserProfileCacheEntry | undefined> {
         return Promise.resolve().then(() => {
             const txn = this.db!.transaction(["user_profile"], "readonly");
             const store = txn.objectStore("user_profile");
             return selectQuery(store, [userId], (cursor) => {
-                return cursor.value?.profile;
+                if (!cursor.value?.profile) return undefined;
+                return {
+                    profile: cursor.value.profile as SyncUserProfile,
+                    metadata: cursor.value.metadata as UserProfileMetadata | undefined,
+                };
             }).then((results) => results[0]);
         });
     }
 
-    public async storeUserProfiles(userProfiles: Map<string, SyncUserProfile>): Promise<void> {
+    public async storeUserProfiles(
+        userProfiles: Map<string, SyncUserProfile>,
+        metadata?: Map<string, UserProfileMetadata>,
+    ): Promise<void> {
         const txn = this.db!.transaction(["user_profile"], "readwrite");
         const store = txn.objectStore("user_profile");
         for (const [userId, profile] of userProfiles.entries()) {
-            store.put({ profile, userId });
+            const entryMetadata = metadata?.get(userId);
+            if (entryMetadata !== undefined) {
+                store.put({ profile, userId, metadata: entryMetadata });
+            } else {
+                store.put({ profile, userId });
+            }
         }
         await txnAsPromise(txn);
     }

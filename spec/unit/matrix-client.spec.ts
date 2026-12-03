@@ -19,7 +19,7 @@ limitations under the License.
  */
 
 import fetchMock from "@fetch-mock/vitest";
-import { type MockedObject, type Mocked, type MockInstance } from "vitest";
+import { type Mocked, type MockInstance } from "vitest";
 
 import { logger } from "../../src/logger";
 import {
@@ -98,7 +98,6 @@ import {
     type LivekitGetTokenResponse,
     type Transport,
 } from "../../src/matrixrtc/index.ts";
-import { type IStore } from "../../src/store/index.ts";
 
 vi.useFakeTimers();
 
@@ -400,6 +399,7 @@ describe("MatrixClient", function () {
         store.storeClientOptions = vi.fn().mockReturnValue(Promise.resolve(null));
         store.isNewlyCreated = vi.fn().mockReturnValue(Promise.resolve(true));
         store.getUserProfile = vi.fn().mockReturnValue(undefined);
+        store.getUserProfileWithMetadata = vi.fn().mockResolvedValue(undefined);
 
         // set unstableFeatures to a defined state before each test
         unstableFeatures = {
@@ -1828,9 +1828,12 @@ describe("MatrixClient", function () {
             const testProfile = {
                 test_key: "foo",
             };
-            (client.store as MockedObject<IStore>).getUserProfile.mockImplementation(async (requestedUserId) => {
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockImplementation(async (requestedUserId) => {
                 expect(requestedUserId).toEqual(userId);
-                return testProfile;
+                return {
+                    profile: testProfile,
+                    metadata: { test_key: { timestamp: Date.now(), fromSync: false } },
+                };
             });
             await expect(client.getExtendedProfileProperty(userId, "test_key")).resolves.toEqual("foo");
         });
@@ -1861,12 +1864,13 @@ describe("MatrixClient", function () {
             expect(httpLookups).toHaveLength(0);
         });
 
-        it("preserves previously cached keys when writing through the profile cache", async () => {
+        it("preserves previously cached keys and metadata when writing through the profile cache", async () => {
             const storedProfile = { other_key: "bar" };
+            const storedMetadata = { other_key: { timestamp: 100, fromSync: true } };
             const testProfile = { test_key: "foo" };
-            (client.store as MockedObject<IStore>).getUserProfile.mockImplementation(async (requestedUserId) => {
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockImplementation(async (requestedUserId) => {
                 expect(requestedUserId).toEqual(userId);
-                return storedProfile;
+                return { profile: storedProfile, metadata: storedMetadata };
             });
             httpLookups = [
                 {
@@ -1881,26 +1885,88 @@ describe("MatrixClient", function () {
 
             expect(client.store.storeUserProfiles).toHaveBeenCalledWith(
                 new Map([[userId, { ...storedProfile, ...testProfile }]]),
+                new Map([
+                    [
+                        userId,
+                        {
+                            ...storedMetadata,
+                            test_key: { timestamp: expect.any(Number), fromSync: false },
+                        },
+                    ],
+                ]),
             );
         });
 
         it("returns cached property if not expired within TTL", async () => {
             httpLookups = [];
             const cachedProfile = { test_key: "cached_foo" };
-            (client.store as MockedObject<IStore>).getUserProfile.mockResolvedValue(cachedProfile);
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: cachedProfile,
+                metadata: { test_key: { timestamp: Date.now() - 1000, fromSync: false } },
+            });
 
             await expect(client.getExtendedProfileProperty(userId, "test_key")).resolves.toEqual("cached_foo");
             expect(client.store.storeUserProfiles).not.toHaveBeenCalled();
             expect(httpLookups).toHaveLength(0);
 
+            vi.advanceTimersByTime(EXTENDED_PROFILE_CACHE_TTL_MS - 2000);
             await expect(client.getExtendedProfileProperty(userId, "test_key")).resolves.toEqual("cached_foo");
             expect(httpLookups).toHaveLength(0);
         });
 
-        it("refetches property from server if cached property is expired past TTL", async () => {
+        it("expires cached property immediately on startup if persisted timestamp is past TTL", async () => {
+            const storedProfile = { test_key: "stale_foo" };
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: storedProfile,
+                metadata: {
+                    test_key: { timestamp: Date.now() - EXTENDED_PROFILE_CACHE_TTL_MS - 1000, fromSync: false },
+                },
+            });
+
+            const freshProfile = { test_key: "fresh_foo" };
+            httpLookups = [
+                {
+                    method: "GET",
+                    prefix: unstableMSC4133Prefix,
+                    path: "/profile/" + encodeURIComponent(userId) + "/test_key",
+                    data: freshProfile,
+                },
+            ];
+
+            await expect(client.getExtendedProfileProperty(userId, "test_key")).resolves.toEqual("fresh_foo");
+            expect(httpLookups).toHaveLength(0);
+            expect(client.store.storeUserProfiles).toHaveBeenCalledWith(
+                new Map([[userId, { ...storedProfile, ...freshProfile }]]),
+                new Map([[userId, { test_key: { timestamp: expect.any(Number), fromSync: false } }]]),
+            );
+        });
+
+        it("expires cached property immediately on startup if no metadata timestamp exists", async () => {
+            delete client.store.getUserProfileWithMetadata;
+            const storedProfile = { test_key: "legacy_stale" };
+            vi.mocked(client.store.getUserProfile).mockResolvedValue(storedProfile);
+
+            const freshProfile = { test_key: "fresh_foo" };
+            httpLookups = [
+                {
+                    method: "GET",
+                    prefix: unstableMSC4133Prefix,
+                    path: "/profile/" + encodeURIComponent(userId) + "/test_key",
+                    data: freshProfile,
+                },
+            ];
+
+            await expect(client.getExtendedProfileProperty(userId, "test_key")).resolves.toEqual("fresh_foo");
+            expect(httpLookups).toHaveLength(0);
+        });
+
+        it("refetches property from server once TTL elapses", async () => {
             httpLookups = [];
             const storedProfile = { test_key: "stale_foo" };
-            (client.store as MockedObject<IStore>).getUserProfile.mockResolvedValue(storedProfile);
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: storedProfile,
+                metadata: { test_key: { timestamp: Date.now(), fromSync: false } },
+            });
 
             await expect(client.getExtendedProfileProperty(userId, "test_key")).resolves.toEqual("stale_foo");
             expect(httpLookups).toHaveLength(0);
@@ -1919,14 +1985,83 @@ describe("MatrixClient", function () {
 
             await expect(client.getExtendedProfileProperty(userId, "test_key")).resolves.toEqual("fresh_foo");
             expect(httpLookups).toHaveLength(0);
-            expect(client.store.storeUserProfiles).toHaveBeenCalledWith(
-                new Map([[userId, { ...storedProfile, ...freshProfile }]]),
-            );
         });
 
-        it("forces refetch when maxAgeMs is 0", async () => {
+        it("ignores TTL for profile fields received from sync when sync is enabled for the field", async () => {
+            httpLookups = [];
+            (client as any).clientOpts = { unstableMSC4429SyncUserProfileFields: ["synced_key"] };
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: { synced_key: "synced_val" },
+                metadata: { synced_key: { timestamp: Date.now() - 24 * 3600 * 1000, fromSync: true } },
+            });
+
+            await expect(client.getExtendedProfileProperty(userId, "synced_key")).resolves.toEqual("synced_val");
+            expect(httpLookups).toHaveLength(0);
+        });
+
+        it("ignores TTL for profile fields configured via custom sync filter", async () => {
+            httpLookups = [];
+            const filter = new Filter(userId);
+            filter.setUnstableMSC4429SyncUserProfiles(["synced_key"], false);
+            (client as any).clientOpts = { filter };
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: { synced_key: "synced_val" },
+                metadata: { synced_key: { timestamp: Date.now() - 24 * 3600 * 1000, fromSync: true } },
+            });
+
+            await expect(client.getExtendedProfileProperty(userId, "synced_key")).resolves.toEqual("synced_val");
+            expect(httpLookups).toHaveLength(0);
+        });
+
+        it("expires previously synced fields past TTL if sync for that field is not enabled", async () => {
+            (client as any).clientOpts = { unstableMSC4429SyncUserProfileFields: ["other_key"] };
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: { synced_key: "stale_synced" },
+                metadata: {
+                    synced_key: { timestamp: Date.now() - EXTENDED_PROFILE_CACHE_TTL_MS - 1000, fromSync: true },
+                },
+            });
+            httpLookups = [
+                {
+                    method: "GET",
+                    prefix: unstableMSC4133Prefix,
+                    path: "/profile/" + encodeURIComponent(userId) + "/synced_key",
+                    data: { synced_key: "fresh_val" },
+                },
+            ];
+
+            await expect(client.getExtendedProfileProperty(userId, "synced_key")).resolves.toEqual("fresh_val");
+            expect(httpLookups).toHaveLength(0);
+        });
+
+        it("still expires fetched entries past TTL even if sync is enabled for that field", async () => {
+            (client as any).clientOpts = { unstableMSC4429SyncUserProfileFields: ["synced_key"] };
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: { synced_key: "stale_fetched" },
+                metadata: {
+                    synced_key: { timestamp: Date.now() - EXTENDED_PROFILE_CACHE_TTL_MS - 1000, fromSync: false },
+                },
+            });
+            httpLookups = [
+                {
+                    method: "GET",
+                    prefix: unstableMSC4133Prefix,
+                    path: "/profile/" + encodeURIComponent(userId) + "/synced_key",
+                    data: { synced_key: "fresh_val" },
+                },
+            ];
+
+            await expect(client.getExtendedProfileProperty(userId, "synced_key")).resolves.toEqual("fresh_val");
+            expect(httpLookups).toHaveLength(0);
+        });
+
+        it("forces refetch when maxAgeMs is 0 even for synced fields", async () => {
+            (client as any).clientOpts = { unstableMSC4429SyncUserProfileFields: ["test_key"] };
             const cachedProfile = { test_key: "cached_foo" };
-            (client.store as MockedObject<IStore>).getUserProfile.mockResolvedValue(cachedProfile);
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: cachedProfile,
+                metadata: { test_key: { timestamp: Date.now(), fromSync: true } },
+            });
             const freshProfile = { test_key: "fresh_foo" };
             httpLookups = [
                 {
@@ -1941,12 +2076,19 @@ describe("MatrixClient", function () {
             expect(httpLookups).toHaveLength(0);
         });
 
-        it("cleans up cached property when server returns 404 M_NOT_FOUND", async () => {
+        it("cleans up cached property and metadata when server returns 404 M_NOT_FOUND", async () => {
             const storedProfile = {
                 other_key: "bar",
                 test_key: "old_val",
             };
-            (client.store as MockedObject<IStore>).getUserProfile.mockResolvedValue(storedProfile);
+            const storedMetadata = {
+                other_key: { timestamp: 100, fromSync: true },
+                test_key: { timestamp: 100, fromSync: false },
+            };
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: storedProfile,
+                metadata: storedMetadata,
+            });
             httpLookups = [
                 {
                     method: "GET",
@@ -1959,20 +2101,17 @@ describe("MatrixClient", function () {
             await expect(client.getExtendedProfileProperty(userId, "test_key", 0)).resolves.toBeUndefined();
             expect(httpLookups).toHaveLength(0);
             expect(client.store.storeUserProfiles).toHaveBeenCalledWith(
-                new Map([
-                    [
-                        userId,
-                        {
-                            other_key: "bar",
-                        },
-                    ],
-                ]),
+                new Map([[userId, { other_key: "bar" }]]),
+                new Map([[userId, { other_key: { timestamp: 100, fromSync: true } }]]),
             );
         });
 
         it("does not interfere if profile contains a _profile_timestamps property", async () => {
             const storedProfile = { _profile_timestamps: "user_value" };
-            (client.store as MockedObject<IStore>).getUserProfile.mockResolvedValue(storedProfile);
+            vi.mocked(client.store.getUserProfileWithMetadata!).mockResolvedValue({
+                profile: storedProfile,
+                metadata: { _profile_timestamps: { timestamp: Date.now(), fromSync: false } },
+            });
 
             await expect(client.getExtendedProfileProperty(userId, "_profile_timestamps")).resolves.toEqual(
                 "user_value",
