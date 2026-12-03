@@ -475,11 +475,16 @@ export interface CryptoApi {
 
     /**
      * Reset the encryption of the user by going through the following steps:
-     * - Remove the dehydrated device and stop the periodic creation of dehydrated devices.
-     * - Disable backing up room keys and delete any existing backups.
-     * - Remove the default secret storage key from the account data (ie: the recovery key).
-     * - Reset the cross-signing keys.
-     * - Create a new key backup.
+     *
+     * 1. Reset the cross-signing keys, which may require authentication.
+     * 2. Remove the dehydrated device and stop the periodic creation of dehydrated devices.
+     * 3. Disable backing up room keys and delete any existing backups.
+     * 4. Remove the default secret storage key from the account data (ie: the recovery key).
+     * 5. Create a new key backup.
+     *
+     * No changes are made to the crypto store until the cross-signing reset has been authorised.
+     * If the authentication fails or is abandoned, the existing identity, backup and secret
+     * storage, and dehydrated device are all left in place.
      *
      * Note that the dehydrated device will be removed, but will not be replaced
      * and it will not schedule creating new dehydrated devices.  To do this,
