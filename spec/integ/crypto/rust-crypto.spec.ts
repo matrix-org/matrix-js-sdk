@@ -25,7 +25,7 @@ import { MSK_NOT_CACHED_DATASET } from "../../test-utils/test_indexeddb_cryptost
 import { IDENTITY_NOT_TRUSTED_DATASET } from "../../test-utils/test_indexeddb_cryptostore_dump/unverified";
 import { FULL_ACCOUNT_DATASET } from "../../test-utils/test_indexeddb_cryptostore_dump/full_account";
 import { EMPTY_ACCOUNT_DATASET } from "../../test-utils/test_indexeddb_cryptostore_dump/empty_account";
-import { CryptoEvent } from "../../../src/crypto-api";
+import { CryptoEvent, type X509SignFnOptions } from "../../../src/crypto-api";
 
 vi.setConfig({ testTimeout: 15000 });
 
@@ -165,7 +165,7 @@ eXmIj7ZEOIsufPdiYuKDp/aUdgUHmuCGyegfoCJze36SdFX5q6z8Aq5nKPtz+FM=
 
         const initFromStore = vi.spyOn(OlmMachine, "initFromStore");
 
-        const x509Signer = async (item: Uint8Array) => {
+        const x509Signer = async (item: Uint8Array, opts: X509SignFnOptions) => {
             return {
                 signature_bytes: item,
                 certificate_chain: "MYCHAIN",
