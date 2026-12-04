@@ -3050,6 +3050,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     ): Promise<ISendEventResponse | SendDelayedEventResponse> {
         if (this.isDelayMsOrOpts(delayOrQueryDict)) {
             // A delayed event has no local echo in the room, so there is no pending event status to update.
+            this.assertNoLocalEchoReference(event);
             await this.encryptEventIfNeeded(event, room ?? undefined, false);
             return this.sendDelayedEventHttpRequest(event, this.getDelayMsFromArg(delayOrQueryDict), queryDict);
         }
@@ -3110,6 +3111,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         event: MatrixEvent,
         queryDict?: QueryDict,
     ): Promise<ISendEventResponse | null> {
+        this.assertNoLocalEchoReference(event);
+
         let cancelled: boolean;
         this.eventsBeingEncrypted.add(event.getId()!);
         try {
@@ -3134,6 +3137,20 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         // updates on the synchronous event emitter get a chance to run first.
         room?.updatePendingEvent(event, EventStatus.SENT, res.event_id);
         return res;
+    }
+
+    /**
+     * Throws if the event relates to, or redacts, a local echo which has not been sent yet.
+     *
+     * The local echo's placeholder id (starting with `~`) means nothing to other clients, so it must never be sent.
+     * This can happen if the event is sent before its target, for example if it is resent first after both failed,
+     * or if its target was cancelled.
+     */
+    private assertNoLocalEchoReference(event: MatrixEvent): void {
+        const localId = [event.getAssociatedId(), event.getRelation()?.event_id].find((id) => id?.startsWith("~"));
+        if (localId) {
+            throw new Error(`Cannot send event ${event.getId()} as it refers to unsent local echo ${localId}`);
+        }
     }
 
     /**

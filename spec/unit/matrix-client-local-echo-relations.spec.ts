@@ -86,6 +86,11 @@ describe("MatrixClient relations to local echoes", () => {
     const findPending = (body: string): MatrixEvent =>
         room.getPendingEvents().find((ev) => bodyOf(ev.getClearContent() ?? ev.getWireContent()) === body)!;
 
+    async function resend(event: MatrixEvent): Promise<void> {
+        await client.resendEvent(event, room).catch(() => {});
+        await flush();
+    }
+
     async function flush(): Promise<void> {
         for (let i = 0; i < 5; i++) await flushPromises();
     }
@@ -181,6 +186,33 @@ describe("MatrixClient relations to local echoes", () => {
         sendA.resolve(new Response(JSON.stringify({ event_id: "$A" }), { status: 200 }));
         await flush();
         expect(receivedSummary()).toEqual([["A2", "$A"]]);
+    });
+
+    it("refuses to send an edit whose target has not been sent, and sends it once the target is", async () => {
+        const encryptA = Promise.withResolvers<void>();
+        encryptOverrides["A"] = () => encryptA.promise;
+
+        const eventA = await send("A");
+        const edit = await sendEdit(eventA, "A2");
+
+        // not retried, so fails both A and the edit queued behind it
+        encryptA.reject(new Error("unverified devices"));
+        await flush();
+        expect([eventA.status, edit.status]).toEqual([EventStatus.NOT_SENT, EventStatus.NOT_SENT]);
+        delete encryptOverrides["A"];
+
+        // resending the edit before its target fails rather than sending the placeholder id
+        await resend(edit);
+        expect(edit.status).toBe(EventStatus.NOT_SENT);
+        expect(edit.error?.message).toContain("unsent local echo");
+        expect(received).toEqual([]);
+
+        await resend(eventA);
+        await resend(edit);
+        expect(receivedSummary()).toEqual([
+            ["A", undefined],
+            ["A2", "$A"],
+        ]);
     });
 
     it("sends a restored edit with its target's remote id after a reload", async () => {
