@@ -534,16 +534,22 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
 
         if (this.opts.pendingEventOrdering === PendingEventOrdering.Detached) {
             this.pendingEventList = [];
-            this.client.store.getPendingEvents(this.roomId).then((events) => {
+            this.client.store.getPendingEvents(this.roomId).then(async (events) => {
                 const mapper = this.client.getEventMapper({
                     decrypt: false,
                 });
-                events.forEach(async (serializedEvent: Partial<IEvent>) => {
-                    const event = mapper(serializedEvent);
-                    await client.decryptEventIfNeeded(event);
+                const restoredEvents = await Promise.all(
+                    events.map(async (serializedEvent: Partial<IEvent>) => {
+                        const event = mapper(serializedEvent);
+                        await client.decryptEventIfNeeded(event);
+                        return event;
+                    }),
+                );
+                // Add them in their original order, which decrypting them may not finish in, so they are resent in it
+                for (const event of restoredEvents) {
                     event.setStatus(EventStatus.NOT_SENT);
                     this.addPendingEvent(event, event.getTxnId()!);
-                });
+                }
             });
         }
 
