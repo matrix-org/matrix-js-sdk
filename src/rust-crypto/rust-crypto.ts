@@ -1624,6 +1624,13 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
     public async resetEncryption(authUploadDeviceSigningKeys: UIAuthCallback<void>): Promise<void> {
         this.logger.debug("resetEncryption: resetting encryption");
 
+        // Reset the cross-signing keys first, since this may require authentication.
+        // If the user cancels or fails it, their backup and secret storage are untouched.
+        // The new keys are not exported to secret storage, which is deleted below.
+        await this.crossSigningIdentity.resetCrossSigning(authUploadDeviceSigningKeys, {
+            exportToSecretStorage: false,
+        });
+
         // Delete the dehydrated device, since any existing one will be signed
         // by the wrong cross-signing key
         void this.dehydratedDeviceManager.delete();
@@ -1632,12 +1639,6 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
         await this.backupManager.deleteAllKeyBackupVersions();
 
         await this.deleteSecretStorage();
-
-        // Reset the cross-signing keys
-        await this.crossSigningIdentity.bootstrapCrossSigning({
-            setupNewCrossSigning: true,
-            authUploadDeviceSigningKeys,
-        });
 
         // Create a new key backup
         await this.resetKeyBackup();
