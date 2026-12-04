@@ -2980,17 +2980,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             room?.reEmitter.reEmit(localEvent, [MatrixEventEvent.BeforeRedaction]);
         }
 
-        // if this is a relation or redaction of an event
-        // that hasn't been sent yet (e.g. with a local id starting with a ~)
-        // then listen for the remote echo of that event so that by the time
-        // this event does get sent, we have the correct event_id
-        const targetId = localEvent.getAssociatedId();
-        if (targetId?.startsWith("~")) {
-            const target = room?.getPendingEvents().find((e) => e.getId() === targetId);
-            target?.once(MatrixEventEvent.LocalEventIdReplaced, () => {
-                localEvent.updateAssociatedId(target.getId()!);
-            });
-        }
+        // If this relates to (or redacts) an event that hasn't been sent yet (with a local id starting with `~`), the
+        // room points it at the target's remote id once the target is sent; see `Room.updatePendingAssociations`.
 
         const type = localEvent.getType();
         this.logger.debug(

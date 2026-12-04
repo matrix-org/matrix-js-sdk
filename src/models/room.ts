@@ -2957,6 +2957,7 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
         // replace the event source (this will preserve the plaintext payload if
         // any, which is good, because we don't want to try decoding it again).
         localEvent.handleRemoteEcho(remoteEvent.event);
+        this.updatePendingAssociations(oldEventId, newEventId);
 
         const { shouldLiveInRoom, threadId } = this.eventShouldLiveIn(remoteEvent);
         const thread = threadId ? this.getThread(threadId) : null;
@@ -3039,6 +3040,7 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
         if (newStatus == EventStatus.SENT) {
             // update the event id
             event.replaceLocalEventId(newEventId!);
+            this.updatePendingAssociations(oldEventId, newEventId!);
 
             const { shouldLiveInRoom, threadId } = this.eventShouldLiveIn(event);
             const thread = threadId ? this.getThread(threadId) : undefined;
@@ -3066,6 +3068,39 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
         this.savePendingEvents();
 
         this.emit(RoomEvent.LocalEchoUpdated, event, this, oldEventId, oldStatus);
+    }
+
+    /**
+     * Points pending events which relate to, or redact, a local echo at the remote id it was given when sent.
+     *
+     * This covers pending events restored from the store after a reload, as well as those sent this session, so that
+     * none of them are sent with the local echo's placeholder id.
+     *
+     * @param oldEventId - the local echo's placeholder id
+     * @param newEventId - the remote id of the sent event
+     */
+    private updatePendingAssociations(oldEventId: string, newEventId: string): void {
+        if (oldEventId === newEventId) return;
+        for (const pendingEvent of this.getPendingAssociations(oldEventId)) {
+            pendingEvent.updateAssociatedId(newEventId);
+        }
+    }
+
+    /**
+     * Gets the pending events which relate to, or redact, the given event, such as edits of it which have not been
+     * sent yet.
+     *
+     * @param eventId - the id of the event, which may be a local echo's placeholder id
+     * @returns the pending events, in no particular order
+     *
+     * @internal
+     */
+    public getPendingAssociations(eventId: string): MatrixEvent[] {
+        // match what `MatrixEvent.updateAssociatedId` would update: the relation's target, or else the redacted event
+        return [...this.txnToEvent.values()].filter((pendingEvent) => {
+            const relation = pendingEvent.getRelation();
+            return relation ? relation.event_id === eventId : pendingEvent.event.redacts === eventId;
+        });
     }
 
     private revertRedactionLocalEcho(redactionEvent: MatrixEvent): void {
