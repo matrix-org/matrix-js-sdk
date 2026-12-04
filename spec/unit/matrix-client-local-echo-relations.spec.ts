@@ -215,6 +215,42 @@ describe("MatrixClient relations to local echoes", () => {
         ]);
     });
 
+    it("cancels a queued edit along with its target", async () => {
+        const encryptA = Promise.withResolvers<void>();
+        encryptOverrides["A"] = () => encryptA.promise;
+
+        const eventA = await send("A");
+        const edit = await sendEdit(eventA, "A2");
+        const eventB = await send("B");
+        expect(edit.status).toBe(EventStatus.QUEUED);
+
+        client.cancelPendingEvent(eventA);
+        expect(edit.status).toBe(EventStatus.CANCELLED);
+
+        encryptA.resolve();
+        await flush();
+        // unrelated events queued behind them are still sent
+        expect(eventB.getId()).toBe("$B");
+        expect(receivedSummary()).toEqual([["B", undefined]]);
+    });
+
+    it("cancels a failed edit along with its target, as element-web's 'Cancel all' does", async () => {
+        const encryptA = Promise.withResolvers<void>();
+        encryptOverrides["A"] = () => encryptA.promise;
+
+        const eventA = await send("A");
+        const edit = await sendEdit(eventA, "A2");
+        encryptA.reject(new Error("unverified devices"));
+        await flush();
+
+        const unsent = room.getPendingEvents().filter((ev) => ev.status === EventStatus.NOT_SENT);
+        expect(unsent).toEqual([eventA, edit]);
+        // the edit is cancelled with its target, so cancelling it again does nothing
+        unsent.forEach((ev) => client.cancelPendingEvent(ev));
+        expect(edit.status).toBe(EventStatus.CANCELLED);
+        expect(room.getPendingEvents()).toEqual([]);
+    });
+
     it("sends a restored edit with its target's remote id after a reload", async () => {
         setup(false);
         sendResponses["A"] = async () =>

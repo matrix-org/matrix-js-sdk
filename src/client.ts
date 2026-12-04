@@ -2657,12 +2657,25 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     /**
      * Cancel a queued or unsent event.
      *
+     * Pending events which relate to, or redact, the event (such as edits of it) are cancelled too, as they can no
+     * longer be sent. Cancelling an event which has already been cancelled does nothing.
+     *
      * @param event -   Event to cancel
-     * @throws Error if the event is not in QUEUED, NOT_SENT or ENCRYPTING state
+     * @throws Error if the event is not in QUEUED, NOT_SENT, ENCRYPTING or CANCELLED state
      */
     public cancelPendingEvent(event: MatrixEvent): void {
-        if (![EventStatus.QUEUED, EventStatus.NOT_SENT, EventStatus.ENCRYPTING].includes(event.status!)) {
+        // Callers cancelling several events may reach one which was already cancelled along with the event it
+        // relates to.
+        if (event.status === EventStatus.CANCELLED) return;
+        const cancellableStatuses = [EventStatus.QUEUED, EventStatus.NOT_SENT, EventStatus.ENCRYPTING];
+        if (!cancellableStatuses.includes(event.status!)) {
             throw new Error("cannot cancel an event with status " + event.status);
+        }
+
+        const room = this.getRoom(event.getRoomId());
+        for (const dependent of room?.getPendingAssociations(event.getId()!) ?? []) {
+            // Any which cannot be cancelled now will fail to send instead, as they still refer to the cancelled event
+            if (cancellableStatuses.includes(dependent.status!)) this.cancelPendingEvent(dependent);
         }
 
         // If the event is currently being encrypted then remove it from the pending list, to indicate that it should
@@ -2681,7 +2694,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
         // then tell the room about the change of state, which will remove it
         // from the room's list of pending events.
-        const room = this.getRoom(event.getRoomId());
         this.updatePendingEventStatus(room, event, EventStatus.CANCELLED);
     }
 
