@@ -16,7 +16,12 @@ limitations under the License.
 
 import { type EventType } from "../@types/event.ts";
 import { type Room } from "../models/room.ts";
-import { type SyncUserProfile, type User } from "../models/user.ts";
+import {
+    type SyncUserProfile,
+    type User,
+    type UserProfileCacheEntry,
+    type UserProfileMetadata,
+} from "../models/user.ts";
 import { type IEvent, type MatrixEvent } from "../models/event.ts";
 import { type Filter } from "../filter.ts";
 import { type RoomSummary } from "../models/room-summary.ts";
@@ -255,10 +260,14 @@ export interface IStore {
     removeToDeviceBatch(id: number): Promise<void>;
 
     /**
-     * Store user profile details from a sync. Existing profiles will be overwritten.
+     * Store user profile details. Existing profiles will be overwritten.
      * @param userProfiles - A map of userIds to profiles.
+     * @param metadata - Optional per-user cache metadata stored externally to profile content.
      */
-    storeUserProfiles(userProfiles: Map<string, SyncUserProfile>): Promise<void>;
+    storeUserProfiles(
+        userProfiles: Map<string, SyncUserProfile>,
+        metadata?: Map<string, UserProfileMetadata>,
+    ): Promise<void>;
 
     /**
      * Delete stored profiles for the given users.
@@ -274,6 +283,13 @@ export interface IStore {
     getUserProfile(userId: string): Promise<SyncUserProfile | undefined>;
 
     /**
+     * Retrieve a stored user profile together with its cache metadata for the given user ID, if it exists.
+     * @param userId - The user ID to retrieve the profile entry for.
+     * @returns The stored profile and optional per-key metadata, or undefined if none is stored.
+     */
+    getUserProfileWithMetadata?(userId: string): Promise<UserProfileCacheEntry | undefined>;
+
+    /**
      * Remove all stored events matching the given IDs from the stored accumulated
      * sync.
      * @param roomId The target room.
@@ -285,4 +301,19 @@ export interface IStore {
      * Stop the store and perform any appropriate cleanup
      */
     destroy(): Promise<void>;
+}
+
+/**
+ * Fetch a cached user profile entry together with its external metadata, falling back to
+ * {@link IStore.getUserProfile} for stores that do not implement {@link IStore.getUserProfileWithMetadata}.
+ */
+export async function getUserProfileCacheEntry(
+    store: Pick<IStore, "getUserProfile" | "getUserProfileWithMetadata">,
+    userId: string,
+): Promise<UserProfileCacheEntry | undefined> {
+    if (store.getUserProfileWithMetadata) {
+        return store.getUserProfileWithMetadata(userId);
+    }
+    const profile = await store.getUserProfile(userId);
+    return profile ? { profile } : undefined;
 }

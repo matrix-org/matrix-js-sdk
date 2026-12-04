@@ -20,7 +20,7 @@ import { type IStoredClientOpts } from "../client.ts";
 import { type IStateEventWithRoomId, type ISyncResponse } from "../matrix.ts";
 import { type IIndexedDBBackend, type UserTuple } from "./indexeddb-backend.ts";
 import { type IndexedToDeviceBatch, type ToDeviceBatchWithTxnId } from "../models/ToDeviceMessage.ts";
-import { type SyncUserProfile } from "../models/user.ts";
+import { type SyncUserProfile, type UserProfileCacheEntry, type UserProfileMetadata } from "../models/user.ts";
 
 export class RemoteIndexedDBStoreBackend implements IIndexedDBBackend {
     private worker?: Worker;
@@ -150,8 +150,15 @@ export class RemoteIndexedDBStoreBackend implements IIndexedDBBackend {
         return this.doCmd("getUserProfile", [userId]);
     }
 
-    public async storeUserProfiles(userProfiles: Map<string, SyncUserProfile>): Promise<void> {
-        await this.doCmd("storeUserProfiles", [userProfiles]);
+    public async getUserProfileWithMetadata(userId: string): Promise<UserProfileCacheEntry | undefined> {
+        return this.doCmd("getUserProfileWithMetadata", [userId]);
+    }
+
+    public async storeUserProfiles(
+        userProfiles: Map<string, SyncUserProfile>,
+        metadata?: Map<string, UserProfileMetadata>,
+    ): Promise<void> {
+        await this.doCmd("storeUserProfiles", metadata !== undefined ? [userProfiles, metadata] : [userProfiles]);
     }
 
     public async removeUserProfiles(userIds: string[]): Promise<void> {
