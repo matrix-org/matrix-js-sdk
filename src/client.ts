@@ -705,6 +705,10 @@ export interface IRequestMsisdnTokenResponse extends IRequestTokenResponse {
 export interface IUploadKeysRequest {
     "device_keys"?: Required<IDeviceKeys>;
     "one_time_keys"?: Record<string, IOneTimeKey>;
+    "fallback_keys"?: Record<string, IOneTimeKey>;
+    /**
+     * @deprecated Only accepted by servers which implemented MSC2732 before it was stable; use `fallback_keys`.
+     */
     "org.matrix.msc2732.fallback_keys"?: Record<string, IOneTimeKey>;
 }
 
