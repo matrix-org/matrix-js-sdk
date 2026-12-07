@@ -50,6 +50,7 @@ const featureSupportResolver: Record<string, FeatureSupportCondition> = {
     },
     [Feature.LoginTokenRequest]: {
         unstablePrefixes: ["org.matrix.msc3882"],
+        matrixVersion: "v1.7",
     },
     [Feature.RelationsRecursion]: {
         unstablePrefixes: ["org.matrix.msc3981"],
