@@ -15,10 +15,12 @@ limitations under the License.
 */
 
 import { type Mocked } from "vitest";
+import { IDBFactory } from "fake-indexeddb";
 
 import {
     createClient,
     EventStatus,
+    IndexedDBStore,
     type IContent,
     type MatrixClient,
     MatrixEvent,
@@ -27,6 +29,7 @@ import {
     RelationType,
     Room,
 } from "../../src/matrix";
+import { type IStore } from "../../src/store";
 import { type CryptoBackend } from "../../src/common-crypto/CryptoBackend";
 import { flushPromises } from "../test-utils/flushPromises";
 
@@ -95,7 +98,7 @@ describe("MatrixClient relations to local echoes", () => {
         for (let i = 0; i < 5; i++) await flushPromises();
     }
 
-    function setup(isEncrypted: boolean): void {
+    function setup(isEncrypted: boolean, store?: IStore): void {
         encrypted = isEncrypted;
         received = [];
         sendResponses = {};
@@ -117,6 +120,7 @@ describe("MatrixClient relations to local echoes", () => {
             accessToken: "token",
             deviceId: "DEVICE",
             fetchFn: fetchFn as typeof fetch,
+            store,
         });
         room = makeRoom();
 
@@ -274,4 +278,63 @@ describe("MatrixClient relations to local echoes", () => {
             ["A2", "$A"],
         ]);
     });
+
+    it.each([
+        ["with", new TextEncoder().encode("pickle key")],
+        ["without", undefined],
+    ])(
+        "restores unsent events and edits of them after a reload in an encrypted room, %s a store key",
+        async (_, key) => {
+            const storage = new Map<string, string>();
+            const localStorage = {
+                getItem: (key: string) => storage.get(key) ?? null,
+                setItem: (key: string, value: string) => storage.set(key, value),
+                removeItem: (key: string) => storage.delete(key),
+            } as unknown as Storage;
+            const store = new IndexedDBStore({
+                indexedDB: new IDBFactory(),
+                localStorage,
+                pendingEventsKey: key,
+            });
+            setup(true, store);
+
+            // B and the edit are queued, so not yet encrypted, when A fails
+            const sendA = Promise.withResolvers<Response>();
+            sendResponses["A"] = () => sendA.promise;
+            const eventA = await send("A");
+            await send("B");
+            await sendEdit(eventA, "A2");
+            sendA.resolve(
+                new Response(JSON.stringify({ errcode: "M_FORBIDDEN", error: "Forbidden" }), { status: 403 }),
+            );
+            await flush();
+            expect(room.getPendingEvents().map((ev) => ev.status)).toEqual([
+                EventStatus.NOT_SENT,
+                EventStatus.NOT_SENT,
+                EventStatus.NOT_SENT,
+            ]);
+            // the store only keeps the plaintext out of storage if it has a key to encrypt it with
+            expect([...storage.values()].join().includes('"body"')).toBe(!key);
+            // A was encrypted for the room before it failed, but is stored as it was before then
+            expect((await store.getPendingEvents(roomId)).map((ev) => ev.type)).toEqual([
+                "m.room.message",
+                "m.room.message",
+                "m.room.message",
+            ]);
+
+            // reload: a new room restores the pending events from the store
+            room = makeRoom();
+            await flush();
+            expect(room.getPendingEvents()).toHaveLength(3);
+
+            delete sendResponses["A"];
+            await Promise.all(room.getPendingEvents().map((ev) => client.resendEvent(ev, room).catch(() => {})));
+            await flush();
+            expect(receivedSummary()).toEqual([
+                ["A", undefined],
+                ["B", undefined],
+                ["A2", "$A"],
+            ]);
+        },
+    );
 });
