@@ -273,6 +273,66 @@ describe("IndexedDBStore", () => {
         expect(localStorage.getItem("mx_pending_events_" + roomId)).toBeNull();
     });
 
+    describe("with a pending events key", () => {
+        const pendingEventsKey = new TextEncoder().encode("pickle key");
+        const events = [{ type: "m.room.message", content: { body: "secret" } }];
+
+        afterEach(() => {
+            localStorage.clear();
+        });
+
+        it("encrypts the pending events persisted to localStorage", async () => {
+            const store = new IndexedDBStore({ indexedDB, dbName: "database", localStorage, pendingEventsKey });
+
+            await store.setPendingEvents(roomId, events);
+            const stored = localStorage.getItem("mx_pending_events_" + roomId)!;
+            expect(stored).not.toContain("secret");
+            expect(Object.keys(JSON.parse(stored)).sort()).toEqual(["ciphertext", "iv", "mac"]);
+
+            // a new store with the same key, as after a reload
+            const reloaded = new IndexedDBStore({ indexedDB, dbName: "database", localStorage, pendingEventsKey });
+            await expect(reloaded.getPendingEvents(roomId)).resolves.toEqual(events);
+
+            await store.setPendingEvents(roomId, []);
+            expect(localStorage.getItem("mx_pending_events_" + roomId)).toBeNull();
+        });
+
+        it("cannot read the pending events with the wrong key, or without one", async () => {
+            const store = new IndexedDBStore({ indexedDB, dbName: "database", localStorage, pendingEventsKey });
+            await store.setPendingEvents(roomId, events);
+
+            const otherKey = new TextEncoder().encode("another pickle key");
+            const wrongKey = new IndexedDBStore({
+                indexedDB,
+                dbName: "database",
+                localStorage,
+                pendingEventsKey: otherKey,
+            });
+            await expect(wrongKey.getPendingEvents(roomId)).resolves.toEqual([]);
+            const noKey = new IndexedDBStore({ indexedDB, dbName: "database", localStorage });
+            await expect(noKey.getPendingEvents(roomId)).resolves.toEqual([]);
+        });
+
+        it("reads pending events which were persisted without encryption", async () => {
+            localStorage.setItem("mx_pending_events_" + roomId, JSON.stringify(events));
+            const store = new IndexedDBStore({ indexedDB, dbName: "database", localStorage, pendingEventsKey });
+            await expect(store.getPendingEvents(roomId)).resolves.toEqual(events);
+        });
+
+        it("applies writes in the order they were made", async () => {
+            const store = new IndexedDBStore({ indexedDB, dbName: "database", localStorage, pendingEventsKey });
+            const later = [{ type: "m.room.message", content: { body: "later" } }];
+            void store.setPendingEvents(roomId, events);
+            void store.setPendingEvents(roomId, later);
+            await expect(store.getPendingEvents(roomId)).resolves.toEqual(later);
+
+            void store.setPendingEvents(roomId, events);
+            void store.setPendingEvents(roomId, []);
+            await expect(store.getPendingEvents(roomId)).resolves.toEqual([]);
+            expect(localStorage.getItem("mx_pending_events_" + roomId)).toBeNull();
+        });
+    });
+
     it("should resolve isNewlyCreated to true if no database existed initially", async () => {
         const store = new IndexedDBStore({
             indexedDB,

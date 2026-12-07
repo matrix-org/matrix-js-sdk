@@ -27,6 +27,9 @@ import { type IStateEventWithRoomId } from "../@types/search.ts";
 import { type IndexedToDeviceBatch, type ToDeviceBatchWithTxnId } from "../models/ToDeviceMessage.ts";
 import { type IStoredClientOpts } from "../client.ts";
 import { type SyncUserProfile } from "../models/user.ts";
+import { type AESEncryptedSecretStoragePayload } from "../@types/AESEncryptedSecretStoragePayload.ts";
+import decryptAESSecretStorageItem from "../utils/decryptAESSecretStorageItem.ts";
+import encryptAESSecretStorageItem from "../utils/encryptAESSecretStorageItem.ts";
 
 /**
  * This is an internal module. See {@link IndexedDBStore} for the public class.
@@ -46,6 +49,11 @@ interface IOpts extends IBaseOpts {
     dbName?: string;
     /** Optional factory to spin up a Worker to execute the IDB transactions within. */
     workerFactory?: () => Worker;
+    /**
+     * Optional secret with which to encrypt the pending events persisted to `localStorage`, such as the pickle key used
+     * for the crypto store. Without it they are stored in plaintext, including those in encrypted rooms.
+     */
+    pendingEventsKey?: Uint8Array<ArrayBuffer>;
 }
 
 type EventHandlerMap = {
@@ -71,6 +79,8 @@ export class IndexedDBStore extends MemoryStore {
     // modified since we last saved.
     private userModifiedMap: Record<string, number> = {}; // user_id : timestamp
     private emitter = new TypedEventEmitter<keyof EventHandlerMap, EventHandlerMap>();
+    /** The latest write of the pending events of each room, which later writes and reads wait for. */
+    private pendingEventsWrites = new Map<string, Promise<void>>();
 
     /**
      * Construct a new Indexed Database store, which extends MemoryStore.
@@ -363,25 +373,56 @@ export class IndexedDBStore extends MemoryStore {
     public async getPendingEvents(roomId: string): Promise<Partial<IEvent>[]> {
         if (!this.localStorage) return super.getPendingEvents(roomId);
 
+        await this.pendingEventsWrites.get(roomId);
         const serialized = this.localStorage.getItem(pendingEventsKey(roomId));
-        if (serialized) {
-            try {
-                return JSON.parse(serialized);
-            } catch (e) {
-                logger.error("Could not parse persisted pending events", e);
+        if (!serialized) return [];
+        try {
+            const stored: Partial<IEvent>[] | AESEncryptedSecretStoragePayload = JSON.parse(serialized);
+            // stored without encryption, by a store without a key or before encryption was supported
+            if (Array.isArray(stored)) return stored;
+
+            if (!this.opts.pendingEventsKey) {
+                logger.warn("Cannot read persisted pending events, as they are encrypted and we have no key");
+                return [];
             }
+            const decrypted = await decryptAESSecretStorageItem(
+                stored,
+                this.opts.pendingEventsKey,
+                pendingEventsKey(roomId),
+            );
+            return JSON.parse(decrypted);
+        } catch (e) {
+            logger.error("Could not read persisted pending events", e);
         }
         return [];
     }
 
-    public async setPendingEvents(roomId: string, events: Partial<IEvent>[]): Promise<void> {
+    public setPendingEvents(roomId: string, events: Partial<IEvent>[]): Promise<void> {
         if (!this.localStorage) return super.setPendingEvents(roomId, events);
 
-        if (events.length > 0) {
-            this.localStorage.setItem(pendingEventsKey(roomId), JSON.stringify(events));
-        } else {
-            this.localStorage.removeItem(pendingEventsKey(roomId));
+        // Encrypting is asynchronous, so chain the writes for each room to apply them in the order they were made.
+        const write: Promise<void> = (this.pendingEventsWrites.get(roomId) ?? Promise.resolve())
+            .then(() => this.writePendingEvents(this.localStorage!, roomId, events))
+            .catch((e) => logger.error("Could not persist pending events", e))
+            .finally(() => {
+                if (this.pendingEventsWrites.get(roomId) === write) this.pendingEventsWrites.delete(roomId);
+            });
+        this.pendingEventsWrites.set(roomId, write);
+        return write;
+    }
+
+    private async writePendingEvents(localStorage: Storage, roomId: string, events: Partial<IEvent>[]): Promise<void> {
+        const key = pendingEventsKey(roomId);
+        if (events.length === 0) {
+            localStorage.removeItem(key);
+            return;
         }
+
+        let serialized = JSON.stringify(events);
+        if (this.opts.pendingEventsKey) {
+            serialized = JSON.stringify(await encryptAESSecretStorageItem(serialized, this.opts.pendingEventsKey, key));
+        }
+        localStorage.setItem(key, serialized);
     }
 
     public saveToDeviceBatches(batches: ToDeviceBatchWithTxnId[]): Promise<void> {
