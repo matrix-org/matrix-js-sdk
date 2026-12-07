@@ -98,7 +98,7 @@
         "husky": "^9.1.7",
         "knip": "^6.41.0",
         "lint-staged": "^17.6.0",
-        "oxfmt": "^0.80.0",
+        "oxfmt": "^0.81.0",
         "oxlint": "^1.88.0",
         "oxlint-tsgolint": "^7.0.2004",
         "typedoc": "^0.28.20",
