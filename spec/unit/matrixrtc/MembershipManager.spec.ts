@@ -289,8 +289,12 @@ describe("MembershipManager", () => {
                     "org.matrix.msc4140.delayed_events": { max_delay_ms: 7500, max_scheduled: 100 },
                 });
                 const sendDelayedStateExceedAttempt = new Promise<void>((resolve) => {
-                    const error = new MatrixError({
-                        errcode: "ORG.MATRIX.MSC4140_DELAY_TOO_LARGE" }, 400);
+                    const error = new MatrixError(
+                        {
+                            errcode: "ORG.MATRIX.MSC4140_DELAY_TOO_LARGE",
+                        },
+                        400,
+                    );
                     vi.mocked(client._unstable_sendDelayedStateEvent).mockImplementationOnce(() => {
                         resolve();
                         return Promise.reject(error);
