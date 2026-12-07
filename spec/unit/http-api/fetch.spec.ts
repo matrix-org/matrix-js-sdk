@@ -1005,13 +1005,15 @@ describe("FetchHttpApi", () => {
             expect(headers.get("Authorization")).toEqual(`Bearer ${accessToken}`);
         });
 
-        it("should not override a given Authorization header", async () => {
+        it("should throw without making a request if given an Authorization header", async () => {
             const fetchFn = makeMockFetchFn();
             const { api } = makeApi(fetchFn);
 
-            await api.authedFetch(otherUrl, { headers: { authorization: "Bearer custom" } });
+            await expect(api.authedFetch(otherUrl, { headers: { authorization: "Bearer custom" } })).rejects.toThrow(
+                "Invalid call to `authedFetch` sets an `Authorization` header",
+            );
 
-            expect(sentHeaders(fetchFn).get("Authorization")).toEqual("Bearer custom");
+            expect(fetchFn).not.toHaveBeenCalled();
         });
 
         it("should not mutate the given options", async () => {

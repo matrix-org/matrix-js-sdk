@@ -169,44 +169,28 @@ export class FetchHttpApi<O extends IHttpOpts> {
     /**
      * Perform an authorised `fetch` to an arbitrary URL, returning the raw {@link Response}.
      *
-     * This behaves like the standard `fetch` API, other than that:
+     * This is a wrapper over standard `fetch`, that injects the `Authorization: Bearer` header and
+     * handles token refresh.
      *
-     *  * The current access token is sent in an `Authorization: Bearer` header, unless `init.headers`
-     *    already contains an `Authorization` header. (`opts.useAuthorizationHeader` is ignored: the token is
-     *    never sent as a query parameter.) If there is no access token, the request is made without one.
+     * If the response is a 401 with a Matrix `M_UNKNOWN_TOKEN` error, the token is refreshed and the
+     * request is retried. If token refresh fails, a {@link HttpApiEvent.SessionLoggedOut} is emitted.
      *
-     *  * The access token is refreshed beforehand if it is about to expire. If the response is a 401 with
-     *    a Matrix `M_UNKNOWN_TOKEN` error, the token is refreshed and the request is retried. If the token
-     *    cannot be refreshed because the session is no longer valid, {@link HttpApiEvent.SessionLoggedOut}
-     *    is emitted and the 401 response is returned.
-     *
-     *  * The request is aborted by {@link FetchHttpApi.abort} (and hence when the client is stopped), as well
-     *    as by `init.signal`.
-     *
-     * Unlike the other request methods on this class, no other defaults are applied: non-2xx responses are
-     * returned rather than thrown, network errors are not wrapped in a {@link ConnectionError}, the body is
-     * not encoded or parsed, `opts.extraParams` are not added, and there is no timeout (`opts.localTimeoutMs`
-     * is ignored; pass an `init.signal` to apply one).
-     *
-     * A `ReadableStream` request body can only be sent once, so such a request is never retried: a 401
-     * response is returned as-is, without attempting to refresh the token.
-     *
-     * **The access token is sent to whichever server `resource` points at.** Callers are responsible for
-     * ensuring that it is a server which should be trusted with the user's access token, which will normally
-     * mean the user's homeserver. Bear in mind that `fetch` follows redirects by default.
-     *
-     * @param resource - The URL to fetch.
-     * @param init - Standard `fetch` options.
-     *
-     * @returns The response, whatever its status code.
-     * @throws if the request could not be made, as `fetch` does: e.g. a network problem, or the request was
-     * aborted.
+     * **NOTE:** This function will send the authentication token to any endpoint specified, so extreme
+     * care must be taken.
+     *     *
+     * @returns The response, regardless of status code.
+     * @throws if `init.headers` contains an `Authorization` header.
+     * @throws if the request could not be made, as `fetch` does.
      * @throws {@link TokenRefreshError} if the access token had expired and refreshing it failed in a way
      * which does not indicate that the session is invalid.
      */
     public async authedFetch(resource: URL | string, init: RequestInit = {}): Promise<Response> {
+        if (new Headers(init.headers).has("Authorization")) {
+            throw new Error("Invalid call to `authedFetch` sets an `Authorization` header: use `fetch` instead");
+        }
+
         const urlForLogs = sanitizeUrlForLogs(resource);
-        const method = init.method ?? Method.Get;
+        const method = init.method ?? Method.Get; // We assume the default here so the logs look good.
         // A stream can only be read once, so we have no way of sending it again in a retry.
         const canRetry = !(init.body instanceof ReadableStream);
 
@@ -216,7 +200,7 @@ export class FetchHttpApi<O extends IHttpOpts> {
         try {
             return await this.withTokenRefresh(async (accessToken) => {
                 const headers = new Headers(init.headers);
-                if (accessToken && !headers.has("Authorization")) {
+                if (accessToken) {
                     headers.set("Authorization", `Bearer ${accessToken}`);
                 }
 
