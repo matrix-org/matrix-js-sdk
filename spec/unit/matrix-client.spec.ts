@@ -26,6 +26,7 @@ import {
     ClientEvent,
     type IClientWellKnown,
     type IMatrixClientCreateOpts,
+    type IServerVersions,
     type ITurnServerResponse,
     MatrixClient,
     type Store,
@@ -4704,6 +4705,30 @@ describe("MatrixClient", function () {
             expect(await client.getUrlPreview("https://example.org", 60000)).toEqual({
                 "og:title": "Test",
             });
+        });
+    });
+
+    describe("getVersions", () => {
+        it("resolves to the fetched versions even if setAccessToken is called while the request is in flight", async () => {
+            const baseUrl = "https://versions-test.example.org";
+            const firstVersions: IServerVersions = { versions: ["v1.11"], unstable_features: {} };
+            const secondVersions: IServerVersions = { versions: ["v1.12"], unstable_features: {} };
+            const firstRequest = Promise.withResolvers<IServerVersions>();
+
+            fetchMock
+                .getOnce(`${baseUrl}/_matrix/client/versions`, () => firstRequest.promise)
+                .getOnce(`${baseUrl}/_matrix/client/versions`, secondVersions);
+
+            const testClient = createClient({ baseUrl, accessToken: "old-access-token" });
+            const inFlight = testClient.getVersions();
+            await flushPromises();
+
+            testClient.setAccessToken("new-access-token");
+            firstRequest.resolve(firstVersions);
+
+            await expect(inFlight).resolves.toEqual(firstVersions);
+            await expect(testClient.getVersions()).resolves.toEqual(secondVersions);
+            expect(fetchMock.callHistory.calls(`${baseUrl}/_matrix/client/versions`)).toHaveLength(2);
         });
     });
 });

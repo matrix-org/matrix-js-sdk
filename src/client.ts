@@ -6711,7 +6711,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         const serverVersions = await this.serverVersionsPromise;
         this.canSupport = await buildFeatureSupportMap(serverVersions);
 
-        return this.serverVersionsPromise;
+        return serverVersions;
     }
 
     /**
