@@ -2658,12 +2658,25 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     /**
      * Cancel a queued or unsent event.
      *
+     * Pending events which relate to, or redact, the event (such as edits of it) are cancelled too, as they can no
+     * longer be sent. Cancelling an event which has already been cancelled does nothing.
+     *
      * @param event -   Event to cancel
-     * @throws Error if the event is not in QUEUED, NOT_SENT or ENCRYPTING state
+     * @throws Error if the event is not in QUEUED, NOT_SENT, ENCRYPTING or CANCELLED state
      */
     public cancelPendingEvent(event: MatrixEvent): void {
-        if (![EventStatus.QUEUED, EventStatus.NOT_SENT, EventStatus.ENCRYPTING].includes(event.status!)) {
+        // Callers cancelling several events may reach one which was already cancelled along with the event it
+        // relates to.
+        if (event.status === EventStatus.CANCELLED) return;
+        const cancellableStatuses = [EventStatus.QUEUED, EventStatus.NOT_SENT, EventStatus.ENCRYPTING];
+        if (!cancellableStatuses.includes(event.status!)) {
             throw new Error("cannot cancel an event with status " + event.status);
+        }
+
+        const room = this.getRoom(event.getRoomId());
+        for (const dependent of room?.getPendingAssociations(event.getId()!) ?? []) {
+            // Any which cannot be cancelled now will fail to send instead, as they still refer to the cancelled event
+            if (cancellableStatuses.includes(dependent.status!)) this.cancelPendingEvent(dependent);
         }
 
         // If the event is currently being encrypted then remove it from the pending list, to indicate that it should
@@ -2682,7 +2695,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
         // then tell the room about the change of state, which will remove it
         // from the room's list of pending events.
-        const room = this.getRoom(event.getRoomId());
         this.updatePendingEventStatus(room, event, EventStatus.CANCELLED);
     }
 
@@ -2981,17 +2993,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             room?.reEmitter.reEmit(localEvent, [MatrixEventEvent.BeforeRedaction]);
         }
 
-        // if this is a relation or redaction of an event
-        // that hasn't been sent yet (e.g. with a local id starting with a ~)
-        // then listen for the remote echo of that event so that by the time
-        // this event does get sent, we have the correct event_id
-        const targetId = localEvent.getAssociatedId();
-        if (targetId?.startsWith("~")) {
-            const target = room?.getPendingEvents().find((e) => e.getId() === targetId);
-            target?.once(MatrixEventEvent.LocalEventIdReplaced, () => {
-                localEvent.updateAssociatedId(target.getId()!);
-            });
-        }
+        // If this relates to (or redacts) an event that hasn't been sent yet (with a local id starting with `~`), the
+        // room points it at the target's remote id once the target is sent; see `Room.updatePendingAssociations`.
 
         const type = localEvent.getType();
         this.logger.debug(
@@ -3060,6 +3063,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     ): Promise<ISendEventResponse | SendDelayedEventResponse> {
         if (this.isDelayMsOrOpts(delayOrQueryDict)) {
             // A delayed event has no local echo in the room, so there is no pending event status to update.
+            this.assertNoLocalEchoReference(event);
             await this.encryptEventIfNeeded(event, room ?? undefined, false);
             return this.sendDelayedEventHttpRequest(event, this.getDelayMsFromArg(delayOrQueryDict), queryDict);
         }
@@ -3120,6 +3124,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         event: MatrixEvent,
         queryDict?: QueryDict,
     ): Promise<ISendEventResponse | null> {
+        this.assertNoLocalEchoReference(event);
+
         let cancelled: boolean;
         this.eventsBeingEncrypted.add(event.getId()!);
         try {
@@ -3144,6 +3150,20 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         // updates on the synchronous event emitter get a chance to run first.
         room?.updatePendingEvent(event, EventStatus.SENT, res.event_id);
         return res;
+    }
+
+    /**
+     * Throws if the event relates to, or redacts, a local echo which has not been sent yet.
+     *
+     * The local echo's placeholder id (starting with `~`) means nothing to other clients, so it must never be sent.
+     * This can happen if the event is sent before its target, for example if it is resent first after both failed,
+     * or if its target was cancelled.
+     */
+    private assertNoLocalEchoReference(event: MatrixEvent): void {
+        const localId = [event.getAssociatedId(), event.getRelation()?.event_id].find((id) => id?.startsWith("~"));
+        if (localId) {
+            throw new Error(`Cannot send event ${event.getId()} as it refers to unsent local echo ${localId}`);
+        }
     }
 
     /**

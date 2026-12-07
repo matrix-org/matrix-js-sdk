@@ -2707,6 +2707,7 @@ describe("MatrixClient", function () {
             getMyMembership: () => KnownMembership.Join,
             updatePendingEvent: (event: MatrixEvent, status: EventStatus) => event.setStatus(status),
             hasEncryptionStateEvent: vi.fn().mockReturnValue(true),
+            getPendingAssociations: () => [],
         } as unknown as Room;
 
         let mockCrypto: Mocked<CryptoBackend>;
