@@ -29,7 +29,6 @@ export enum Feature {
      * @deprecated this is now exposed as a capability not a feature
      */
     LoginTokenRequest = "LoginTokenRequest",
-    RelationBasedRedactions = "RelationBasedRedactions",
     AccountDataDeletion = "AccountDataDeletion",
     RelationsRecursion = "RelationsRecursion",
     IntentionalMentions = "IntentionalMentions",
@@ -51,9 +50,6 @@ const featureSupportResolver: Record<string, FeatureSupportCondition> = {
     },
     [Feature.LoginTokenRequest]: {
         unstablePrefixes: ["org.matrix.msc3882"],
-    },
-    [Feature.RelationBasedRedactions]: {
-        unstablePrefixes: ["org.matrix.msc3912"],
     },
     [Feature.RelationsRecursion]: {
         unstablePrefixes: ["org.matrix.msc3981"],

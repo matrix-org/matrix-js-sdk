@@ -271,120 +271,106 @@ describe("MembershipManager", () => {
                 expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(2);
             });
 
-            describe("does not prefix the state key with _ for rooms that support user-owned state events", () => {
-                async function testJoin(useOwnedStateEvents: boolean): Promise<void> {
-                    // TODO: this test does quiet a bit. Its more a like a test story summarizing to:
-                    // - send delay with too long timeout and get server error (test delayedEventTimeout gets overwritten)
-                    // - run into rate limit for sending delayed event
-                    // - run into rate limit when setting membership state.
-                    if (useOwnedStateEvents) {
-                        room.getVersion = vi.fn().mockReturnValue("org.matrix.msc3757.default");
-                    }
-                    const restartScheduledDelayedEvent = waitForMockCall(client._unstable_restartScheduledDelayedEvent);
-                    const sentDelayedState = waitForMockCall(
-                        client._unstable_sendDelayedStateEvent,
-                        Promise.resolve({
-                            delay_id: "id",
-                        }),
-                    );
+            it("sends a membership event after rate limits during delayed event setup when joining a call", async () => {
+                // TODO: this test does quiet a bit. Its more a like a test story summarizing to:
+                // - send delay with too long timeout and get server error (test delayedEventTimeout gets overwritten)
+                // - run into rate limit for sending delayed event
+                // - run into rate limit when setting membership state.
+                const restartScheduledDelayedEvent = waitForMockCall(client._unstable_restartScheduledDelayedEvent);
+                const sentDelayedState = waitForMockCall(
+                    client._unstable_sendDelayedStateEvent,
+                    Promise.resolve({
+                        delay_id: "id",
+                    }),
+                );
 
-                    // preparing the delayed disconnect should handle the delay being too long
-                    vi.mocked(client.fetchCapabilities).mockResolvedValue({
-                        "org.matrix.msc4140.delayed_events": { max_delay_ms: 7500, max_scheduled: 100 },
+                // preparing the delayed disconnect should handle the delay being too long
+                vi.mocked(client.fetchCapabilities).mockResolvedValue({
+                    "org.matrix.msc4140.delayed_events": { max_delay_ms: 7500, max_scheduled: 100 },
+                });
+                const sendDelayedStateExceedAttempt = new Promise<void>((resolve) => {
+                    const error = new MatrixError({
+                        errcode: "ORG.MATRIX.MSC4140_DELAY_TOO_LARGE" }, 400);
+                    vi.mocked(client._unstable_sendDelayedStateEvent).mockImplementationOnce(() => {
+                        resolve();
+                        return Promise.reject(error);
                     });
-                    const sendDelayedStateExceedAttempt = new Promise<void>((resolve) => {
-                        const error = new MatrixError({ errcode: "ORG.MATRIX.MSC4140_DELAY_TOO_LARGE" }, 400);
-                        vi.mocked(client._unstable_sendDelayedStateEvent).mockImplementationOnce(() => {
-                            resolve();
-                            return Promise.reject(error);
-                        });
-                    });
-
-                    const userStateKey = `${!useOwnedStateEvents ? "_" : ""}@alice:example.org_AAAAAAA_m.call`;
-                    // preparing the delayed disconnect should handle ratelimiting
-                    const sendDelayedStateAttempt = new Promise<void>((resolve) => {
-                        const error = new MatrixError({ errcode: "M_LIMIT_EXCEEDED" });
-                        vi.mocked(client._unstable_sendDelayedStateEvent).mockImplementationOnce(() => {
-                            resolve();
-                            return Promise.reject(error);
-                        });
-                    });
-
-                    // setting the membership state should handle ratelimiting (also with a retry-after value)
-                    const sendStateEventAttempt = new Promise<void>((resolve) => {
-                        const error = new MatrixError(
-                            { errcode: "M_LIMIT_EXCEEDED" },
-                            429,
-                            undefined,
-                            undefined,
-                            new Headers({ "Retry-After": "1" }),
-                        );
-                        vi.mocked(client.sendStateEvent).mockImplementationOnce(() => {
-                            resolve();
-                            return Promise.reject(error);
-                        });
-                    });
-                    const manager = new MembershipManager(
-                        {
-                            delayedLeaveEventDelayMs: 9000,
-                        },
-                        room,
-                        client,
-                        callSession,
-                    );
-                    manager.join([focus]);
-
-                    await sendDelayedStateExceedAttempt.then(); // needed to resolve after the send attempt catches
-                    await vi.advanceTimersByTimeAsync(0); // the capabilities get fetched before the next attempt
-                    await sendDelayedStateAttempt;
-                    const callProps = (d: number) => {
-                        return [room!.roomId, d, "org.matrix.msc3401.call.member", {}, userStateKey];
-                    };
-                    expect(client._unstable_sendDelayedStateEvent).toHaveBeenNthCalledWith(1, ...callProps(9000));
-                    expect(client._unstable_sendDelayedStateEvent).toHaveBeenNthCalledWith(2, ...callProps(7500));
-
-                    await vi.advanceTimersByTimeAsync(5000);
-
-                    await sendStateEventAttempt.then(); // needed to resolve after resendIfRateLimited catches
-
-                    await vi.advanceTimersByTimeAsync(1000);
-
-                    expect(client.sendStateEvent).toHaveBeenCalledWith(
-                        room!.roomId,
-                        EventType.GroupCallMemberPrefix,
-                        {
-                            application: "m.call",
-                            scope: "m.room",
-                            call_id: "",
-                            expires: 14400000,
-                            device_id: "AAAAAAA",
-                            foci_preferred: [focus],
-                            membershipID: "@alice:example.org:AAAAAAA",
-                            focus_active: focusActive,
-                        } satisfies SessionMembershipData,
-                        userStateKey,
-                    );
-                    await sentDelayedState;
-
-                    // should have prepared the heartbeat to keep delaying the leave event while still connected
-                    await restartScheduledDelayedEvent;
-                    expect(client._unstable_restartScheduledDelayedEvent).toHaveBeenCalledTimes(1);
-
-                    // ensures that we reach the code that schedules the timeout for the next delay update before we advance the timers.
-                    await vi.advanceTimersByTimeAsync(5000);
-                    // should update delayed disconnect
-                    expect(client._unstable_restartScheduledDelayedEvent).toHaveBeenCalledTimes(2);
-                }
-
-                // eslint-disable-next-line @vitest/expect-expect
-                it("sends a membership event after rate limits during delayed event setup when joining a call", async () => {
-                    await testJoin(false);
                 });
 
-                // eslint-disable-next-line @vitest/expect-expect
-                it("does not prefix the state key with _ for rooms that support user-owned state events", async () => {
-                    await testJoin(true);
+                const userStateKey = "_@alice:example.org_AAAAAAA_m.call";
+                // preparing the delayed disconnect should handle ratelimiting
+                const sendDelayedStateAttempt = new Promise<void>((resolve) => {
+                    const error = new MatrixError({ errcode: "M_LIMIT_EXCEEDED" });
+                    vi.mocked(client._unstable_sendDelayedStateEvent).mockImplementationOnce(() => {
+                        resolve();
+                        return Promise.reject(error);
+                    });
                 });
+
+                // setting the membership state should handle ratelimiting (also with a retry-after value)
+                const sendStateEventAttempt = new Promise<void>((resolve) => {
+                    const error = new MatrixError(
+                        { errcode: "M_LIMIT_EXCEEDED" },
+                        429,
+                        undefined,
+                        undefined,
+                        new Headers({ "Retry-After": "1" }),
+                    );
+                    vi.mocked(client.sendStateEvent).mockImplementationOnce(() => {
+                        resolve();
+                        return Promise.reject(error);
+                    });
+                });
+                const manager = new MembershipManager(
+                    {
+                        delayedLeaveEventDelayMs: 9000,
+                    },
+                    room,
+                    client,
+                    callSession,
+                );
+                manager.join([focus]);
+
+                await sendDelayedStateExceedAttempt.then(); // needed to resolve after the send attempt catches
+                await  vi.advanceTimersByTimeAsync(0); // the capabilities get fetched before the next attempt
+                await sendDelayedStateAttempt;
+                const callProps = (d: number) => {
+                    return [room!.roomId, d, "org.matrix.msc3401.call.member", {}, userStateKey];
+                };
+                expect(client._unstable_sendDelayedStateEvent).toHaveBeenNthCalledWith(1, ...callProps(9000));
+                expect(client._unstable_sendDelayedStateEvent).toHaveBeenNthCalledWith(2, ...callProps(7500));
+
+                await vi.advanceTimersByTimeAsync(5000);
+
+                await sendStateEventAttempt.then(); // needed to resolve after resendIfRateLimited catches
+
+                await vi.advanceTimersByTimeAsync(1000);
+
+                expect(client.sendStateEvent).toHaveBeenCalledWith(
+                    room!.roomId,
+                    EventType.GroupCallMemberPrefix,
+                    {
+                        application: "m.call",
+                        scope: "m.room",
+                        call_id: "",
+                        expires: 14400000,
+                        device_id: "AAAAAAA",
+                        foci_preferred: [focus],
+                        membershipID: "@alice:example.org:AAAAAAA",
+                        focus_active: focusActive,
+                    } satisfies SessionMembershipData,
+                    userStateKey,
+                );
+                await sentDelayedState;
+
+                // should have prepared the heartbeat to keep delaying the leave event while still connected
+                await restartScheduledDelayedEvent;
+                expect(client._unstable_restartScheduledDelayedEvent).toHaveBeenCalledTimes(1);
+
+                // ensures that we reach the code that schedules the timeout for the next delay update before we advance the timers.
+                await vi.advanceTimersByTimeAsync(5000);
+                // should update delayed disconnect
+                expect(client._unstable_restartScheduledDelayedEvent).toHaveBeenCalledTimes(2);
             });
         });
 

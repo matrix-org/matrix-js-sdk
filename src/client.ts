@@ -135,7 +135,6 @@ import {
     type AccountDataEvents,
     EventType,
     LOCAL_NOTIFICATION_SETTINGS_PREFIX,
-    MSC3912_RELATION_BASED_REDACTIONS_PROP,
     MsgType,
     PUSHER_ENABLED,
     RelationType,
@@ -3392,8 +3391,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
      * @param opts - Redact options
      * @returns Promise which resolves: TODO
      * @returns Rejects: with an error response.
-     * @throws Error if called with `with_rel_types` (MSC3912) but the server does not support it.
-     *         Callers should check whether the server supports MSC3912 via `MatrixClient.canSupport`.
      * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
      * @see MatrixSafetyError
      */
@@ -3425,22 +3422,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
         const reason = opts?.reason;
         const content: IContent = { reason };
-
-        if (opts?.with_rel_types !== undefined) {
-            if (this.canSupport.get(Feature.RelationBasedRedactions) === ServerSupport.Unsupported) {
-                throw new Error(
-                    "Server does not support relation based redactions " +
-                        `roomId ${roomId} eventId ${eventId} txnId: ${txnId as string} threadId ${threadId}`,
-                );
-            }
-
-            const withRelTypesPropName =
-                this.canSupport.get(Feature.RelationBasedRedactions) === ServerSupport.Stable
-                    ? MSC3912_RELATION_BASED_REDACTIONS_PROP.stable!
-                    : MSC3912_RELATION_BASED_REDACTIONS_PROP.unstable!;
-
-            content[withRelTypesPropName] = opts.with_rel_types;
-        }
 
         return this.sendCompleteEvent({
             roomId,
