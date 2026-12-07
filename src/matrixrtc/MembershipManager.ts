@@ -527,8 +527,10 @@ export class MembershipManager
             }
             case MembershipActionType.RestartDelayedEvent: {
                 if (!this.state.delayId) {
-                    // Delay id got reset. This action was used to check if the hs canceled the delayed event when the join state got sent.
-                    return createInsertActionUpdate(MembershipActionType.SendDelayedEvent);
+                    // We joined without a delayed event because the server refused it, so there is nothing to check.
+                    // Sending it again would fail the same way, but now with our membership in place, where that
+                    // failure is fatal. The action still runs right after the join, so the Connected status gets emitted.
+                    return {};
                 }
                 return this.restartDelayedEvent(this.state.delayId);
             }
