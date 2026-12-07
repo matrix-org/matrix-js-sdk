@@ -942,6 +942,257 @@ describe("FetchHttpApi", () => {
         expect(api.opts.accessToken).toBe("NEW_ACCESS_TOKEN");
         expect(api.opts.refreshToken).toBe("NEW_REFRESH_TOKEN");
     });
+
+    describe("authedFetch", () => {
+        const accessToken = "test-access-token";
+        const otherUrl = "https://other.example.org/some/path?foo=bar";
+        const unknownTokenErrBody = { errcode: "M_UNKNOWN_TOKEN", error: "Token is not active" };
+
+        const makeJsonResponse = (status: number, body: unknown): Response =>
+            new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
+
+        const makeApi = (
+            fetchFn: typeof globalThis.fetch,
+            extraOpts: Partial<IHttpOpts> = {},
+        ): { api: FetchHttpApi<any>; emitter: TypedEventEmitter<HttpApiEvent, HttpApiEventHandlerMap> } => {
+            const emitter = new TypedEventEmitter<HttpApiEvent, HttpApiEventHandlerMap>();
+            vi.spyOn(emitter, "emit");
+            const api = new FetchHttpApi(emitter, {
+                baseUrl,
+                prefix,
+                fetchFn,
+                accessToken,
+                onlyData: true,
+                ...extraOpts,
+            });
+            return { api, emitter };
+        };
+
+        const sentHeaders = (fetchFn: MockedFunction<Window["fetch"]>, call = 0): Headers =>
+            fetchFn.mock.calls[call][1]!.headers as Headers;
+
+        it("should send the access token to an arbitrary URL and return the raw response", async () => {
+            const response = makeJsonResponse(200, { x: 1 });
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(response);
+            const { api } = makeApi(fetchFn, { extraParams: { extra: "param" } });
+
+            await expect(api.authedFetch(otherUrl)).resolves.toBe(response);
+
+            expect(fetchFn).toHaveBeenCalledTimes(1);
+            // The URL is passed through untouched
+            expect(fetchFn.mock.calls[0][0]).toBe(otherUrl);
+            expect(sentHeaders(fetchFn).get("Authorization")).toEqual(`Bearer ${accessToken}`);
+        });
+
+        it("should pass through standard fetch options", async () => {
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const { api } = makeApi(fetchFn);
+
+            await api.authedFetch(otherUrl, {
+                method: "PUT",
+                body: "some body",
+                headers: { "Content-Type": "text/plain", "X-Custom": "custom" },
+                cache: "no-store",
+                redirect: "error",
+            });
+
+            expect(fetchFn.mock.calls[0][1]).toEqual(
+                expect.objectContaining({ method: "PUT", body: "some body", cache: "no-store", redirect: "error" }),
+            );
+            const headers = sentHeaders(fetchFn);
+            expect(headers.get("Content-Type")).toEqual("text/plain");
+            expect(headers.get("X-Custom")).toEqual("custom");
+            expect(headers.get("Authorization")).toEqual(`Bearer ${accessToken}`);
+        });
+
+        it("should not override a given Authorization header", async () => {
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const { api } = makeApi(fetchFn);
+
+            await api.authedFetch(otherUrl, { headers: { authorization: "Bearer custom" } });
+
+            expect(sentHeaders(fetchFn).get("Authorization")).toEqual("Bearer custom");
+        });
+
+        it("should not mutate the given options", async () => {
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const { api } = makeApi(fetchFn);
+            const headers = new Headers({ "X-Custom": "custom" });
+            const init: RequestInit = { headers };
+
+            await api.authedFetch(otherUrl, init);
+
+            expect(init).toEqual({ headers });
+            expect(headers.has("Authorization")).toBe(false);
+        });
+
+        it("should not send a token if there is none", async () => {
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const { api } = makeApi(fetchFn, { accessToken: undefined });
+
+            await api.authedFetch(otherUrl);
+
+            expect(sentHeaders(fetchFn).has("Authorization")).toBe(false);
+        });
+
+        it("should send the token in a header even if useAuthorizationHeader=false", async () => {
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const { api } = makeApi(fetchFn, { useAuthorizationHeader: false });
+
+            await api.authedFetch(otherUrl);
+
+            expect(fetchFn.mock.calls[0][0]).toBe(otherUrl);
+            expect(sentHeaders(fetchFn).get("Authorization")).toEqual(`Bearer ${accessToken}`);
+        });
+
+        it("should return error responses rather than throwing", async () => {
+            const errBody = { errcode: "M_NOT_FOUND", error: "Not found" };
+            const response = makeJsonResponse(404, errBody);
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(response);
+            const { api, emitter } = makeApi(fetchFn);
+
+            const result = await api.authedFetch(otherUrl);
+
+            expect(result).toBe(response);
+            expect(result.status).toEqual(404);
+            await expect(result.json()).resolves.toEqual(errBody);
+            expect(emitter.emit).not.toHaveBeenCalled();
+        });
+
+        it("should not wrap network errors", async () => {
+            const error = new TypeError("fetch failed");
+            const fetchFn = vi.fn<Window["fetch"]>().mockRejectedValue(error);
+            const { api } = makeApi(fetchFn);
+
+            await expect(api.authedFetch(otherUrl)).rejects.toBe(error);
+        });
+
+        it("should abort the request on abort()", async () => {
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const { api } = makeApi(fetchFn);
+
+            await api.authedFetch(otherUrl);
+            const signal = fetchFn.mock.calls[0][1]!.signal!;
+            expect(signal.aborted).toBe(false);
+
+            api.abort();
+            expect(signal.aborted).toBe(true);
+        });
+
+        it("should abort the request when the given signal is aborted", async () => {
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const { api } = makeApi(fetchFn);
+            const abortController = new AbortController();
+
+            await api.authedFetch(otherUrl, { signal: abortController.signal });
+            const signal = fetchFn.mock.calls[0][1]!.signal!;
+            expect(signal.aborted).toBe(false);
+
+            // The signal remains connected after the response headers have arrived, so that it also
+            // aborts reading the body.
+            abortController.abort();
+            expect(signal.aborted).toBe(true);
+        });
+
+        it("should not log the access token or query parameters", async () => {
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const mockLogger = { debug: vi.fn() } as unknown as Mocked<Logger>;
+            const { api } = makeApi(fetchFn, { logger: mockLogger });
+
+            await api.authedFetch(otherUrl, { method: "POST" });
+
+            expect(mockLogger.debug).toHaveBeenCalledTimes(2);
+            expect(mockLogger.debug.mock.calls[0][0]).toEqual(
+                "FetchHttpApi: --> POST https://other.example.org/some/path?foo=xxx",
+            );
+            expect(mockLogger.debug.mock.calls[1][0]).toMatch(
+                /^FetchHttpApi: <-- POST https:\/\/other\.example\.org\/some\/path\?foo=xxx \[\d+ms 200\]$/,
+            );
+        });
+
+        it("should return a 401 which is not an unknown token error", async () => {
+            const response = new Response("Go away", { status: 401, headers: { "Content-Type": "text/plain" } });
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(response);
+            const { api, emitter } = makeApi(fetchFn);
+
+            const result = await api.authedFetch(otherUrl);
+
+            expect(result).toBe(response);
+            await expect(result.text()).resolves.toEqual("Go away");
+            expect(fetchFn).toHaveBeenCalledTimes(1);
+            expect(emitter.emit).not.toHaveBeenCalled();
+        });
+
+        it("should return a 401 with a malformed body", async () => {
+            const response = new Response("{not json", {
+                status: 401,
+                headers: { "Content-Type": "application/json" },
+            });
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(response);
+            const { api, emitter } = makeApi(fetchFn);
+
+            await expect(api.authedFetch(otherUrl)).resolves.toBe(response);
+            expect(emitter.emit).not.toHaveBeenCalled();
+        });
+
+        it("should hand an unknown token error to the token refresh logic, and return the response if it gives up", async () => {
+            const response = makeJsonResponse(401, unknownTokenErrBody);
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(response);
+            // There is no refresh token, so the token refresh logic gives up and reports a logout.
+            const { api, emitter } = makeApi(fetchFn);
+
+            const result = await api.authedFetch(otherUrl);
+
+            expect(emitter.emit).toHaveBeenCalledWith(
+                HttpApiEvent.SessionLoggedOut,
+                expect.objectContaining({ errcode: "M_UNKNOWN_TOKEN", httpStatus: 401 }),
+            );
+            expect(result).toBe(response);
+            // The body has not been consumed
+            await expect(result.json()).resolves.toEqual(unknownTokenErrBody);
+        });
+
+        it("should send the same request with the new token when retried", async () => {
+            const okResponse = makeJsonResponse(200, { x: 1 });
+            const fetchFn = vi
+                .fn<Window["fetch"]>()
+                .mockResolvedValueOnce(makeJsonResponse(401, unknownTokenErrBody))
+                .mockResolvedValueOnce(okResponse);
+            const { api } = makeApi(fetchFn);
+            // Stand in for a successful token refresh, which is tested via `authedRequest`.
+            vi.spyOn(api as any, "withTokenRefresh").mockImplementation(async (request: any) => {
+                await expect(request("old-token")).rejects.toMatchObject({ errcode: "M_UNKNOWN_TOKEN" });
+                return request("new-token");
+            });
+
+            const result = await api.authedFetch(otherUrl, { method: "POST", body: "some body" });
+
+            expect(result).toBe(okResponse);
+            expect(fetchFn).toHaveBeenCalledTimes(2);
+            expect(sentHeaders(fetchFn, 0).get("Authorization")).toEqual("Bearer old-token");
+            expect(sentHeaders(fetchFn, 1).get("Authorization")).toEqual("Bearer new-token");
+            expect(fetchFn.mock.calls[1][0]).toBe(otherUrl);
+            expect(fetchFn.mock.calls[1][1]).toEqual(expect.objectContaining({ method: "POST", body: "some body" }));
+        });
+
+        it("should not hand an unknown token error to the token refresh logic when the body is a stream", async () => {
+            const response = makeJsonResponse(401, unknownTokenErrBody);
+            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(response);
+            const { api, emitter } = makeApi(fetchFn);
+            const body = new ReadableStream({
+                start(controller): void {
+                    controller.enqueue(new TextEncoder().encode("some body"));
+                    controller.close();
+                },
+            });
+
+            const result = await api.authedFetch(otherUrl, { method: "POST", body, duplex: "half" } as RequestInit);
+
+            expect(result).toBe(response);
+            expect(fetchFn).toHaveBeenCalledTimes(1);
+            expect(emitter.emit).not.toHaveBeenCalled();
+        });
+    });
 });
 
 function makeMockFetchFn(): MockedFunction<Window["fetch"]> {

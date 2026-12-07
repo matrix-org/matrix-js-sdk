@@ -167,6 +167,100 @@ export class FetchHttpApi<O extends IHttpOpts> {
     }
 
     /**
+     * Perform an authorised `fetch` to an arbitrary URL, returning the raw {@link Response}.
+     *
+     * This behaves like the standard `fetch` API, other than that:
+     *
+     *  * The current access token is sent in an `Authorization: Bearer` header, unless `init.headers`
+     *    already contains an `Authorization` header. (`opts.useAuthorizationHeader` is ignored: the token is
+     *    never sent as a query parameter.) If there is no access token, the request is made without one.
+     *
+     *  * The access token is refreshed beforehand if it is about to expire. If the response is a 401 with
+     *    a Matrix `M_UNKNOWN_TOKEN` error, the token is refreshed and the request is retried. If the token
+     *    cannot be refreshed because the session is no longer valid, {@link HttpApiEvent.SessionLoggedOut}
+     *    is emitted and the 401 response is returned.
+     *
+     *  * The request is aborted by {@link FetchHttpApi.abort} (and hence when the client is stopped), as well
+     *    as by `init.signal`.
+     *
+     * Unlike the other request methods on this class, no other defaults are applied: non-2xx responses are
+     * returned rather than thrown, network errors are not wrapped in a {@link ConnectionError}, the body is
+     * not encoded or parsed, `opts.extraParams` are not added, and there is no timeout (`opts.localTimeoutMs`
+     * is ignored; pass an `init.signal` to apply one).
+     *
+     * A `ReadableStream` request body can only be sent once, so such a request is never retried: a 401
+     * response is returned as-is, without attempting to refresh the token.
+     *
+     * **The access token is sent to whichever server `resource` points at.** Callers are responsible for
+     * ensuring that it is a server which should be trusted with the user's access token, which will normally
+     * mean the user's homeserver. Bear in mind that `fetch` follows redirects by default.
+     *
+     * @param resource - The URL to fetch.
+     * @param init - Standard `fetch` options.
+     *
+     * @returns The response, whatever its status code.
+     * @throws if the request could not be made, as `fetch` does: e.g. a network problem, or the request was
+     * aborted.
+     * @throws {@link TokenRefreshError} if the access token had expired and refreshing it failed in a way
+     * which does not indicate that the session is invalid.
+     */
+    public async authedFetch(resource: URL | string, init: RequestInit = {}): Promise<Response> {
+        const urlForLogs = sanitizeUrlForLogs(resource);
+        const method = init.method ?? Method.Get;
+        // A stream can only be read once, so we have no way of sending it again in a retry.
+        const canRetry = !(init.body instanceof ReadableStream);
+
+        let unknownTokenError: MatrixError | undefined;
+        let unknownTokenResponse: Response | undefined;
+
+        try {
+            return await this.withTokenRefresh(async (accessToken) => {
+                const headers = new Headers(init.headers);
+                if (accessToken && !headers.has("Authorization")) {
+                    headers.set("Authorization", `Bearer ${accessToken}`);
+                }
+
+                const signals = [this.abortController.signal];
+                if (init.signal) {
+                    signals.push(init.signal);
+                }
+
+                this.opts.logger?.debug(`FetchHttpApi: --> ${method} ${urlForLogs}`);
+                const start = Date.now();
+                let res: Response;
+                try {
+                    // We use `AbortSignal.any` rather than `anySignal`, as the signal needs to remain
+                    // connected for as long as the caller is reading the response body.
+                    res = await this.fetch(resource, { ...init, headers, signal: AbortSignal.any(signals) });
+                } catch (e) {
+                    this.opts.logger?.debug(`FetchHttpApi: <-- ${method} ${urlForLogs} [${Date.now() - start}ms ${e}]`);
+                    throw e;
+                }
+                this.opts.logger?.debug(
+                    `FetchHttpApi: <-- ${method} ${urlForLogs} [${Date.now() - start}ms ${res.status}]`,
+                );
+
+                if (canRetry) {
+                    // Throwing the error has `withTokenRefresh` refresh the token and call us again.
+                    unknownTokenError = await getUnknownTokenError(res);
+                    if (unknownTokenError) {
+                        unknownTokenResponse = res;
+                        throw unknownTokenError;
+                    }
+                }
+                return res;
+            });
+        } catch (e) {
+            if (unknownTokenResponse && e === unknownTokenError) {
+                // The token could not be refreshed as the session is no longer valid, which the caller
+                // can see for themselves from the response.
+                return unknownTokenResponse;
+            }
+            throw e;
+        }
+    }
+
+    /**
      * Perform an authenticated request, ensuring that the access token is fresh before it is made, and
      * refreshing the token and retrying the request if it fails with `M_UNKNOWN_TOKEN`.
      *
@@ -376,4 +470,23 @@ export class FetchHttpApi<O extends IHttpOpts> {
 
         return url;
     }
+}
+
+/**
+ * Check whether a response is a Matrix `M_UNKNOWN_TOKEN` error, without consuming its body.
+ *
+ * @param res - the response to check
+ * @returns the error, or undefined if the response is anything else.
+ */
+async function getUnknownTokenError(res: Response): Promise<MatrixError | undefined> {
+    if (res.status !== 401) return undefined;
+
+    let error: Error;
+    try {
+        error = parseErrorResponse(res, await res.clone().text());
+    } catch {
+        // Not something we can make sense of, so not a Matrix error.
+        return undefined;
+    }
+    return error instanceof MatrixError && error.errcode === "M_UNKNOWN_TOKEN" ? error : undefined;
 }
