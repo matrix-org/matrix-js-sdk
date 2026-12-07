@@ -179,6 +179,10 @@ export interface MembershipManagerState {
      * been sent because restarting failed during the available time.
      * Once we resend the delayed event or successfully restarted it will get unset. */
     probablyLeft: boolean;
+    /** Whether the server ever scheduled a delayed leave event for us since we called `join`.
+     * Until it does, we cannot know that delayed events are usable at all (they may be unsupported, disabled,
+     * forbidden, ...), so failing to schedule one is not treated as fatal. */
+    delayedLeaveEverScheduled: boolean;
 }
 
 /**
@@ -462,6 +466,7 @@ export class MembershipManager
             networkErrorRetries: new Map(),
             expireUpdateIterations: 1,
             probablyLeft: false,
+            delayedLeaveEverScheduled: false,
         };
     }
     // Membership Event static parameters:
@@ -592,6 +597,7 @@ export class MembershipManager
                 // On success we reset retries and set delayId.
                 this.resetRateLimitCounter(MembershipActionType.SendDelayedEvent);
                 this.capabilitiesUnreachableUntil = 0;
+                this.state.delayedLeaveEverScheduled = true;
                 this.setAndEmitDelayId(response.delay_id);
                 if (this.state.hasMemberStateEvent) {
                     // This action was scheduled because the previous delayed event was cancelled
@@ -610,7 +616,22 @@ export class MembershipManager
                 if (await this.manageMaxDelayExceededSituation(e)) {
                     return createInsertActionUpdate(repeatActionType);
                 }
-                const update = this.actionUpdateFromErrors(e, repeatActionType, "_unstable_sendDelayedStateEvent");
+                // We joined without a delayed leave event and the server never scheduled one for us since. It may
+                // know about delayed events but have them disabled (403 `M_FORBIDDEN`), which we cannot tell apart
+                // from other rejections, least of all in widget mode where the host only relays the error.
+                // Failing again is no reason to tear down a membership that works without it.
+                const runsWithoutDelayedLeave = this.state.hasMemberStateEvent && !this.state.delayedLeaveEverScheduled;
+                let update: ActionUpdate | undefined;
+                try {
+                    update = this.actionUpdateFromErrors(e, repeatActionType, "_unstable_sendDelayedStateEvent");
+                } catch (retriesExhaustedError) {
+                    if (!runsWithoutDelayedLeave) throw retriesExhaustedError;
+                    this.logger.warn(
+                        "Giving up on the delayed event, staying joined without it:",
+                        retriesExhaustedError,
+                    );
+                    return {};
+                }
                 if (update) return update;
 
                 if (this.state.hasMemberStateEvent) {
@@ -620,6 +641,10 @@ export class MembershipManager
                     // Don't do any other delayed event work if its not supported,
                     // or if we gave up on finding a delay that the server accepts.
                     if (this.isUnsupportedDelayedEndpoint(e) || this.isDelayTooLargeError(e)) return {};
+                    if (runsWithoutDelayedLeave) {
+                        this.logger.warn("Staying joined without a delayed event because: " + e);
+                        return {};
+                    }
                     throw Error("Could not send delayed event, even though delayed events are supported. " + e);
                 } else {
                     // This action was scheduled because we are in the process of joining

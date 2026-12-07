@@ -1602,6 +1602,114 @@ describe("MembershipManager", () => {
             expect(unrecoverableError).not.toHaveBeenCalled();
             expect(client.sendStateEvent).toHaveBeenCalled();
         });
+        it.each([
+            [
+                "the homeserver has delayed events disabled",
+                new MatrixError(
+                    { errcode: "M_FORBIDDEN", error: "Sending delayed events is disabled on this homeserver" },
+                    403,
+                ),
+            ],
+            // What an embedded client gets when the widget host cannot relay the cause of the failure.
+            ["a widget host answers with an untyped error", new Error("Error sending event")],
+        ])("stays connected without a delayed leave event when %s", async (_, error) => {
+            const unrecoverableError = vi.fn();
+            vi.mocked(client._unstable_sendDelayedStateEvent).mockRejectedValue(error);
+            const manager = new MembershipManager({}, room, client, callSession);
+            manager.join([focus], unrecoverableError);
+            await vi.advanceTimersByTimeAsync(60_000);
+
+            // Once before joining and once more after the join, neither of which may stop the manager.
+            expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(2);
+            expect(client._unstable_restartScheduledDelayedEvent).not.toHaveBeenCalled();
+            expect(client.sendStateEvent).toHaveBeenCalledTimes(1);
+            expect(unrecoverableError).not.toHaveBeenCalled();
+            expect(manager.status).toBe(Status.Connected);
+        });
+        it("uses the delayed leave event again once the homeserver accepts it after a rejoin", async () => {
+            const unrecoverableError = vi.fn();
+            vi.mocked(client._unstable_sendDelayedStateEvent).mockRejectedValue(
+                new MatrixError({ errcode: "M_FORBIDDEN" }, 403),
+            );
+            const manager = new MembershipManager({}, room, client, callSession);
+            manager.join([focus], unrecoverableError);
+            await vi.advanceTimersByTimeAsync(1);
+            expect(client.sendStateEvent).toHaveBeenCalledTimes(1);
+
+            // Our membership vanishes, and by now the homeserver schedules delayed events.
+            vi.mocked(client._unstable_sendDelayedStateEvent).mockResolvedValue({ delay_id: "id" });
+            const rejoined = waitForMockCall(client.sendStateEvent);
+            await manager.onRTCSessionMemberUpdate([]);
+            await rejoined;
+            await vi.advanceTimersByTimeAsync(1);
+            expect(client._unstable_restartScheduledDelayedEvent).toHaveBeenCalled();
+
+            // From here on, losing the delayed leave event without being able to replace it is fatal again.
+            vi.mocked(client._unstable_restartScheduledDelayedEvent).mockRejectedValue(
+                new MatrixError({ errcode: "M_NOT_FOUND" }, 404),
+            );
+            vi.mocked(client._unstable_sendDelayedStateEvent).mockRejectedValue(
+                new MatrixError({ errcode: "M_FORBIDDEN" }, 403),
+            );
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(unrecoverableError).toHaveBeenCalled();
+        });
+        it("keeps treating a lost delayed leave event as fatal when a rejoin cannot schedule a new one", async () => {
+            const unrecoverableError = vi.fn();
+            const manager = new MembershipManager({}, room, client, callSession);
+            manager.join([focus], unrecoverableError);
+            await waitForMockCall(client._unstable_restartScheduledDelayedEvent);
+
+            // Delayed events worked. Then our membership vanishes and the homeserver refuses to schedule a new one,
+            // both before and after the rejoin.
+            vi.mocked(client._unstable_cancelScheduledDelayedEvent).mockResolvedValue({});
+            vi.mocked(client._unstable_sendDelayedStateEvent).mockRejectedValue(
+                new MatrixError({ errcode: "M_FORBIDDEN" }, 403),
+            );
+            await manager.onRTCSessionMemberUpdate([]);
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(unrecoverableError).toHaveBeenCalled();
+        });
+        it("stays connected when retrying the delayed leave event after joining without one runs out of retries", async () => {
+            const unrecoverableError = vi.fn();
+            vi.mocked(client._unstable_sendDelayedStateEvent).mockRejectedValueOnce(
+                new MatrixError({ errcode: "M_FORBIDDEN" }, 403),
+            );
+            const manager = new MembershipManager({}, room, client, callSession);
+            manager.join([focus], unrecoverableError);
+            await waitForMockCall(client.sendStateEvent);
+
+            vi.mocked(client._unstable_sendDelayedStateEvent).mockRejectedValue(
+                new MatrixError(
+                    { errcode: "M_LIMIT_EXCEEDED" },
+                    429,
+                    undefined,
+                    undefined,
+                    new Headers({ "Retry-After": "2" }),
+                ),
+            );
+            await vi.advanceTimersByTimeAsync(60_000);
+            // The join attempt, plus the first attempt after joining and its 10 retries.
+            expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(12);
+            expect(unrecoverableError).not.toHaveBeenCalled();
+            expect(manager.status).toBe(Status.Connected);
+        });
+        it("throws when a delayed leave event that worked before can no longer be scheduled", async () => {
+            const unrecoverableError = vi.fn();
+            const manager = new MembershipManager({}, room, client, callSession);
+            manager.join([focus], unrecoverableError);
+            await waitForMockCall(client._unstable_restartScheduledDelayedEvent);
+
+            // The delayed leave event is gone and the homeserver refuses to schedule a new one.
+            vi.mocked(client._unstable_restartScheduledDelayedEvent).mockRejectedValue(
+                new MatrixError({ errcode: "M_NOT_FOUND" }, 404),
+            );
+            vi.mocked(client._unstable_sendDelayedStateEvent).mockRejectedValue(
+                new MatrixError({ errcode: "M_FORBIDDEN" }, 403),
+            );
+            await vi.advanceTimersByTimeAsync(10_000);
+            expect(unrecoverableError).toHaveBeenCalled();
+        });
     });
     describe("probablyLeft", () => {
         it("emits probablyLeft when the membership manager could not hear back from the server for the duration of the delayed event", async () => {
@@ -1998,6 +2106,28 @@ describe("MembershipManager", () => {
                 expect(unrecoverableError).toHaveBeenCalled();
                 expect(unrecoverableError.mock.lastCall![0].cause).toBe(stickyError);
             });
+        });
+
+        it("stays connected without a delayed leave event when the homeserver has delayed events disabled", async () => {
+            const unrecoverableError = vi.fn();
+            vi.mocked(client._unstable_sendStickyDelayedEvent).mockRejectedValue(
+                new MatrixError({ errcode: "M_FORBIDDEN" }, 403),
+            );
+            vi.mocked(client._unstable_sendStickyEvent).mockResolvedValue({ event_id: "id" });
+            const manager = new StickyEventMembershipManager(
+                {},
+                room,
+                client,
+                callSession,
+                "@alice:example.org:AAAAAAA_m.call",
+            );
+            manager.join([focus], unrecoverableError);
+            await vi.advanceTimersByTimeAsync(60_000);
+
+            expect(client._unstable_sendStickyDelayedEvent).toHaveBeenCalledTimes(2);
+            expect(client._unstable_sendStickyEvent).toHaveBeenCalledTimes(1);
+            expect(unrecoverableError).not.toHaveBeenCalled();
+            expect(manager.status).toBe(Status.Connected);
         });
 
         describe("background timers", () => {
