@@ -332,7 +332,7 @@ describe("MembershipManager", () => {
                 manager.join([focus]);
 
                 await sendDelayedStateExceedAttempt.then(); // needed to resolve after the send attempt catches
-                await  vi.advanceTimersByTimeAsync(0); // the capabilities get fetched before the next attempt
+                await vi.advanceTimersByTimeAsync(0); // the capabilities get fetched before the next attempt
                 await sendDelayedStateAttempt;
                 const callProps = (d: number) => {
                     return [room!.roomId, d, "org.matrix.msc3401.call.member", {}, userStateKey];
