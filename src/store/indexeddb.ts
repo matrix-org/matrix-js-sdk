@@ -20,14 +20,13 @@ import { RemoteIndexedDBStoreBackend } from "./indexeddb-remote-backend.ts";
 import { type IEvent, MatrixEvent } from "../models/event.ts";
 import { logger } from "../logger.ts";
 import { type ISavedSync } from "./index.ts";
-import { type IIndexedDBBackend } from "./indexeddb-backend.ts";
+import { type IIndexedDBBackend, type StoredPendingEvents } from "./indexeddb-backend.ts";
 import { type ISyncResponse } from "../sync-accumulator.ts";
 import { type EventEmitterEvents, TypedEventEmitter } from "../models/typed-event-emitter.ts";
 import { type IStateEventWithRoomId } from "../@types/search.ts";
 import { type IndexedToDeviceBatch, type ToDeviceBatchWithTxnId } from "../models/ToDeviceMessage.ts";
 import { type IStoredClientOpts } from "../client.ts";
 import { type SyncUserProfile } from "../models/user.ts";
-import { type AESEncryptedSecretStoragePayload } from "../@types/AESEncryptedSecretStoragePayload.ts";
 import decryptAESSecretStorageItem from "../utils/decryptAESSecretStorageItem.ts";
 import encryptAESSecretStorageItem from "../utils/encryptAESSecretStorageItem.ts";
 
@@ -50,7 +49,7 @@ interface IOpts extends IBaseOpts {
     /** Optional factory to spin up a Worker to execute the IDB transactions within. */
     workerFactory?: () => Worker;
     /**
-     * Optional secret with which to encrypt the pending events persisted to `localStorage`, such as the pickle key used
+     * Optional secret with which to encrypt the pending events persisted to the database, such as the pickle key used
      * for the crypto store. Without it they are stored in plaintext, including those in encrypted rooms.
      */
     pendingEventsKey?: Uint8Array<ArrayBuffer>;
@@ -73,6 +72,8 @@ export class IndexedDBStore extends MemoryStore {
     public _backend: IIndexedDBBackend;
 
     private startedUp = false;
+    /** The latest call to `startup()`, which pending events wait for before they use the database. */
+    private startupPromise?: Promise<void>;
     private syncTs = 0;
     // Records the last-modified-time of each user at the last point we saved
     // the database, such that we can derive the set if users that have been
@@ -146,7 +147,7 @@ export class IndexedDBStore extends MemoryStore {
         }
 
         logger.log(`IndexedDBStore.startup: connecting to backend`);
-        return this.backend
+        this.startupPromise = this.backend
             .connect(this.onClose)
             .catch((e) => {
                 if (this.opts.workerFactory) {
@@ -175,8 +176,12 @@ export class IndexedDBStore extends MemoryStore {
                     this.userModifiedMap[u.userId] = u.getLastModifiedTime();
                     this.storeUser(u);
                 });
+                return this.migrateLegacyPendingEvents();
+            })
+            .then(() => {
                 this.startedUp = true;
             });
+        return this.startupPromise;
     }
 
     /*
@@ -368,16 +373,61 @@ export class IndexedDBStore extends MemoryStore {
         }) as DegradableFn<A, F extends string ? R : void>;
     }
 
-    // XXX: ideally these would be stored in indexeddb as part of the room but,
-    // we don't store rooms as such and instead accumulate entire sync responses atm.
-    public async getPendingEvents(roomId: string): Promise<Partial<IEvent>[]> {
-        if (!this.localStorage) return super.getPendingEvents(roomId);
+    /**
+     * Moves the pending events persisted to `localStorage`, where they were kept before they were kept in the database,
+     * into the database.
+     */
+    private async migrateLegacyPendingEvents(): Promise<void> {
+        const localStorage = this.localStorage;
+        if (!localStorage) return;
 
-        await this.pendingEventsWrites.get(roomId);
-        const serialized = this.localStorage.getItem(pendingEventsKey(roomId));
-        if (!serialized) return [];
+        const keys: string[] = [];
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (key?.startsWith(LEGACY_PENDING_EVENTS_PREFIX)) keys.push(key);
+        }
+        for (const key of keys) {
+            const roomId = key.slice(LEGACY_PENDING_EVENTS_PREFIX.length);
+            try {
+                const serialized = localStorage.getItem(key);
+                if (serialized) {
+                    // as they were stored: if they were encrypted, it was with the name they are encrypted with now
+                    await this.backend.setPendingEvents(roomId, JSON.parse(serialized));
+                }
+                localStorage.removeItem(key);
+            } catch (e) {
+                logger.error(`Could not migrate the persisted pending events of ${roomId}`, e);
+            }
+        }
+    }
+
+    /**
+     * Whether pending events are persisted to the database, which they are once `startup()` has succeeded. If it is
+     * under way this waits for it, so that pending events are neither read before those in the database have been
+     * migrated to it, nor written to memory only to be lost.
+     */
+    private async persistsPendingEvents(): Promise<boolean> {
+        if (!this.startupPromise) return false;
         try {
-            const stored: Partial<IEvent>[] | AESEncryptedSecretStoragePayload = JSON.parse(serialized);
+            await this.startupPromise;
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    /**
+     * Pending events are persisted to the database as soon as they change, not with the rest of the data on `save()`,
+     * so that they are not lost if the app is closed before then. If `startup()` has not been called they are kept in
+     * memory only.
+     */
+    public async getPendingEvents(roomId: string): Promise<Partial<IEvent>[]> {
+        await this.pendingEventsWrites.get(roomId);
+        if (!(await this.persistsPendingEvents())) return super.getPendingEvents(roomId);
+
+        try {
+            const stored = await this.backend.getPendingEvents(roomId);
+            if (!stored) return [];
             // stored without encryption, by a store without a key or before encryption was supported
             if (Array.isArray(stored)) return stored;
 
@@ -388,7 +438,7 @@ export class IndexedDBStore extends MemoryStore {
             const decrypted = await decryptAESSecretStorageItem(
                 stored,
                 this.opts.pendingEventsKey,
-                pendingEventsKey(roomId),
+                pendingEventsName(roomId),
             );
             return JSON.parse(decrypted);
         } catch (e) {
@@ -398,11 +448,16 @@ export class IndexedDBStore extends MemoryStore {
     }
 
     public setPendingEvents(roomId: string, events: Partial<IEvent>[]): Promise<void> {
-        if (!this.localStorage) return super.setPendingEvents(roomId, events);
-
-        // Encrypting is asynchronous, so chain the writes for each room to apply them in the order they were made.
+        // Waiting for startup and encrypting are asynchronous, so chain the writes for each room to apply them in the
+        // order they were made.
         const write: Promise<void> = (this.pendingEventsWrites.get(roomId) ?? Promise.resolve())
-            .then(() => this.writePendingEvents(this.localStorage!, roomId, events))
+            .then(async () => {
+                if (await this.persistsPendingEvents()) {
+                    await this.writePendingEvents(roomId, events);
+                } else {
+                    await super.setPendingEvents(roomId, events);
+                }
+            })
             .catch((e) => logger.error("Could not persist pending events", e))
             .finally(() => {
                 if (this.pendingEventsWrites.get(roomId) === write) this.pendingEventsWrites.delete(roomId);
@@ -411,18 +466,21 @@ export class IndexedDBStore extends MemoryStore {
         return write;
     }
 
-    private async writePendingEvents(localStorage: Storage, roomId: string, events: Partial<IEvent>[]): Promise<void> {
-        const key = pendingEventsKey(roomId);
+    private async writePendingEvents(roomId: string, events: Partial<IEvent>[]): Promise<void> {
         if (events.length === 0) {
-            localStorage.removeItem(key);
+            await this.backend.removePendingEvents(roomId);
             return;
         }
 
-        let serialized = JSON.stringify(events);
+        let stored: StoredPendingEvents = events;
         if (this.opts.pendingEventsKey) {
-            serialized = JSON.stringify(await encryptAESSecretStorageItem(serialized, this.opts.pendingEventsKey, key));
+            stored = await encryptAESSecretStorageItem(
+                JSON.stringify(events),
+                this.opts.pendingEventsKey,
+                pendingEventsName(roomId),
+            );
         }
-        localStorage.setItem(key, serialized);
+        await this.backend.setPendingEvents(roomId, stored);
     }
 
     public saveToDeviceBatches(batches: ToDeviceBatchWithTxnId[]): Promise<void> {
@@ -450,12 +508,16 @@ export class IndexedDBStore extends MemoryStore {
     }
 }
 
+/** The prefix of the `localStorage` keys pending events were persisted under before they were kept in the database. */
+const LEGACY_PENDING_EVENTS_PREFIX = "mx_pending_events_";
+
 /**
- * @param roomId - ID of the current room
- * @returns Storage key to retrieve pending events
+ * @param roomId - ID of the room
+ * @returns The name the pending events of the room are encrypted with, which is the `localStorage` key they were
+ *     persisted under before they were kept in the database, so that those which were encrypted then can be migrated
  */
-function pendingEventsKey(roomId: string): string {
-    return `mx_pending_events_${roomId}`;
+function pendingEventsName(roomId: string): string {
+    return LEGACY_PENDING_EVENTS_PREFIX + roomId;
 }
 
 type DegradableFn<A extends Array<any>, T> = (...args: A) => Promise<T>;

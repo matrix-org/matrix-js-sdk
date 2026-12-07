@@ -285,18 +285,11 @@ describe("MatrixClient relations to local echoes", () => {
     ])(
         "restores unsent events and edits of them after a reload in an encrypted room, %s a store key",
         async (_, key) => {
-            const storage = new Map<string, string>();
-            const localStorage = {
-                getItem: (key: string) => storage.get(key) ?? null,
-                setItem: (key: string, value: string) => storage.set(key, value),
-                removeItem: (key: string) => storage.delete(key),
-            } as unknown as Storage;
-            const store = new IndexedDBStore({
-                indexedDB: new IDBFactory(),
-                localStorage,
-                pendingEventsKey: key,
-            });
+            // fake-indexeddb completes its transactions on timers
+            vi.useRealTimers();
+            const store = new IndexedDBStore({ indexedDB: new IDBFactory(), pendingEventsKey: key });
             setup(true, store);
+            await store.startup();
 
             // B and the edit are queued, so not yet encrypted, when A fails
             const sendA = Promise.withResolvers<Response>();
@@ -313,28 +306,28 @@ describe("MatrixClient relations to local echoes", () => {
                 EventStatus.NOT_SENT,
                 EventStatus.NOT_SENT,
             ]);
-            // the store only keeps the plaintext out of storage if it has a key to encrypt it with
-            expect([...storage.values()].join().includes('"body"')).toBe(!key);
             // A was encrypted for the room before it failed, but is stored as it was before then
             expect((await store.getPendingEvents(roomId)).map((ev) => ev.type)).toEqual([
                 "m.room.message",
                 "m.room.message",
                 "m.room.message",
             ]);
+            // the store only keeps the plaintext out of the database if it has a key to encrypt it with
+            expect(JSON.stringify(await store.backend.getPendingEvents(roomId)).includes('"body"')).toBe(!key);
 
             // reload: a new room restores the pending events from the store
             room = makeRoom();
-            await flush();
-            expect(room.getPendingEvents()).toHaveLength(3);
+            await vi.waitFor(() => expect(room.getPendingEvents()).toHaveLength(3));
 
             delete sendResponses["A"];
             await Promise.all(room.getPendingEvents().map((ev) => client.resendEvent(ev, room).catch(() => {})));
-            await flush();
-            expect(receivedSummary()).toEqual([
-                ["A", undefined],
-                ["B", undefined],
-                ["A2", "$A"],
-            ]);
+            await vi.waitFor(() =>
+                expect(receivedSummary()).toEqual([
+                    ["A", undefined],
+                    ["B", undefined],
+                    ["A2", "$A"],
+                ]),
+            );
         },
     );
 });

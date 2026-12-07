@@ -18,7 +18,7 @@ import { logger } from "../logger.ts";
 import { type ISavedSync } from "./index.ts";
 import { type IStoredClientOpts } from "../client.ts";
 import { type IStateEventWithRoomId, type ISyncResponse } from "../matrix.ts";
-import { type IIndexedDBBackend, type UserTuple } from "./indexeddb-backend.ts";
+import { type IIndexedDBBackend, type StoredPendingEvents, type UserTuple } from "./indexeddb-backend.ts";
 import { type IndexedToDeviceBatch, type ToDeviceBatchWithTxnId } from "../models/ToDeviceMessage.ts";
 import { type SyncUserProfile } from "../models/user.ts";
 
@@ -156,6 +156,18 @@ export class RemoteIndexedDBStoreBackend implements IIndexedDBBackend {
 
     public async removeUserProfiles(userIds: string[]): Promise<void> {
         await this.doCmd("removeUserProfiles", [userIds]);
+    }
+
+    public async getPendingEvents(roomId: string): Promise<StoredPendingEvents | undefined> {
+        return this.doCmd("getPendingEvents", [roomId]);
+    }
+
+    public async setPendingEvents(roomId: string, events: StoredPendingEvents): Promise<void> {
+        await this.doCmd("setPendingEvents", [roomId, events]);
+    }
+
+    public async removePendingEvents(roomId: string): Promise<void> {
+        await this.doCmd("removePendingEvents", [roomId]);
     }
 
     public async removeEventsFromRoom(roomId: string, eventIds: string[]): Promise<void> {

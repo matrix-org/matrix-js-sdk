@@ -331,6 +331,38 @@ describe("RemoteIndexedDBStoreBackend", () => {
             });
         });
 
+        it("getPendingEvents sends the command with the room ID and returns the result", async () => {
+            const events = [{ type: "m.room.message" }];
+            stubNextResult(events);
+
+            await expect(backend.getPendingEvents("!room:example.org")).resolves.toEqual(events);
+            expect(mockPostMessage).toHaveBeenCalledWith({
+                command: "getPendingEvents",
+                seq: expect.any(Number),
+                args: ["!room:example.org"],
+            });
+        });
+
+        it("setPendingEvents sends the command with the room ID and events as args", async () => {
+            const events = [{ type: "m.room.message" }];
+
+            await backend.setPendingEvents("!room:example.org", events);
+            expect(mockPostMessage).toHaveBeenCalledWith({
+                command: "setPendingEvents",
+                seq: expect.any(Number),
+                args: ["!room:example.org", events],
+            });
+        });
+
+        it("removePendingEvents sends the command with the room ID as args", async () => {
+            await backend.removePendingEvents("!room:example.org");
+            expect(mockPostMessage).toHaveBeenCalledWith({
+                command: "removePendingEvents",
+                seq: expect.any(Number),
+                args: ["!room:example.org"],
+            });
+        });
+
         it("removeUserProfiles sends the 'removeUserProfile' command with user IDs as args", async () => {
             await backend.removeUserProfiles(["@alice:example.org"]);
 
