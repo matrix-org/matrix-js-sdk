@@ -985,7 +985,7 @@ describe("FetchHttpApi", () => {
         });
 
         it("should pass through standard fetch options", async () => {
-            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const fetchFn = makeMockFetchFn();
             const { api } = makeApi(fetchFn);
 
             await api.authedFetch(otherUrl, {
@@ -1006,7 +1006,7 @@ describe("FetchHttpApi", () => {
         });
 
         it("should not override a given Authorization header", async () => {
-            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const fetchFn = makeMockFetchFn();
             const { api } = makeApi(fetchFn);
 
             await api.authedFetch(otherUrl, { headers: { authorization: "Bearer custom" } });
@@ -1015,7 +1015,7 @@ describe("FetchHttpApi", () => {
         });
 
         it("should not mutate the given options", async () => {
-            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const fetchFn = makeMockFetchFn();
             const { api } = makeApi(fetchFn);
             const headers = new Headers({ "X-Custom": "custom" });
             const init: RequestInit = { headers };
@@ -1027,7 +1027,7 @@ describe("FetchHttpApi", () => {
         });
 
         it("should not send a token if there is none", async () => {
-            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const fetchFn = makeMockFetchFn();
             const { api } = makeApi(fetchFn, { accessToken: undefined });
 
             await api.authedFetch(otherUrl);
@@ -1036,7 +1036,7 @@ describe("FetchHttpApi", () => {
         });
 
         it("should send the token in a header even if useAuthorizationHeader=false", async () => {
-            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const fetchFn = makeMockFetchFn();
             const { api } = makeApi(fetchFn, { useAuthorizationHeader: false });
 
             await api.authedFetch(otherUrl);
@@ -1068,7 +1068,7 @@ describe("FetchHttpApi", () => {
         });
 
         it("should abort the request on abort()", async () => {
-            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const fetchFn = makeMockFetchFn();
             const { api } = makeApi(fetchFn);
 
             await api.authedFetch(otherUrl);
@@ -1080,7 +1080,7 @@ describe("FetchHttpApi", () => {
         });
 
         it("should abort the request when the given signal is aborted", async () => {
-            const fetchFn = vi.fn<Window["fetch"]>().mockResolvedValue(makeJsonResponse(200, {}));
+            const fetchFn = makeMockFetchFn();
             const { api } = makeApi(fetchFn);
             const abortController = new AbortController();
 
