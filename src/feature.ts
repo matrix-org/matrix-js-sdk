@@ -42,7 +42,7 @@ type FeatureSupportCondition = {
 const featureSupportResolver: Record<string, FeatureSupportCondition> = {
     [Feature.Thread]: {
         unstablePrefixes: ["org.matrix.msc3440"],
-        matrixVersion: "v1.3",
+        matrixVersion: "v1.4",
     },
     [Feature.ThreadUnreadNotifications]: {
         unstablePrefixes: ["org.matrix.msc3771", "org.matrix.msc3773"],
