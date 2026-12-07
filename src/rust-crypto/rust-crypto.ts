@@ -100,6 +100,7 @@ import { VerificationMethod } from "../types.ts";
 import { type UIAuthCallback } from "../interactive-auth.ts";
 import { getHttpUriForMxc } from "../content-repo.ts";
 import { type RoomState } from "../matrix.ts";
+import { type SecretsBundleJson } from "../@types/secrets-bundle.ts";
 
 const ALL_VERIFICATION_METHODS = [
     VerificationMethod.Sas,
@@ -226,7 +227,13 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
         );
 
         // Check and start in background the key backup connection
-        this.checkKeyBackupAndEnable();
+        void this.checkKeyBackupAndEnable().catch((e) => {
+            if (e instanceof ClientStoppedError) {
+                this.logger.debug("Key backup check aborted by stop", e);
+            } else {
+                this.logger.error("Error checking key backup", e);
+            }
+        });
     }
 
     /**
@@ -675,6 +682,29 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
     }
 
     /**
+     * Mark the given device as locally blocked.
+     *
+     * Implementation of {@link CryptoApi#setDeviceBlocked}.
+     */
+    public async setDeviceBlocked(userId: string, deviceId: string, blocked = true): Promise<void> {
+        const device: RustSdkCryptoJs.Device | undefined = await this.olmMachine.getDevice(
+            new RustSdkCryptoJs.UserId(userId),
+            new RustSdkCryptoJs.DeviceId(deviceId),
+        );
+
+        if (!device) {
+            throw new Error(`Unknown device ${userId}|${deviceId}`);
+        }
+        try {
+            await device.setLocalTrust(
+                blocked ? RustSdkCryptoJs.LocalTrust.BlackListed : RustSdkCryptoJs.LocalTrust.Unset,
+            );
+        } finally {
+            device.free();
+        }
+    }
+
+    /**
      * Blindly cross-sign one of our other devices.
      *
      * Implementation of {@link CryptoApi#crossSignDevice}.
@@ -713,6 +743,7 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
                 signedByOwner: device.isCrossSignedByOwner(),
                 crossSigningVerified: device.isCrossSigningTrusted(),
                 localVerified: device.isLocallyTrusted(),
+                blocked: device.isBlacklisted(),
                 trustCrossSignedDevices: this._trustCrossSignedDevices,
             });
         } finally {
@@ -1253,10 +1284,9 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
         }
 
         try {
-            const [request, outgoingRequest]: [RustSdkCryptoJs.VerificationRequest, RustSdkCryptoJs.ToDeviceRequest] =
-                await userIdentity.requestVerification(
-                    this._supportedVerificationMethods.map(verificationMethodIdentifierToMethod),
-                );
+            const [request, outgoingRequest] = await userIdentity.requestVerification(
+                this._supportedVerificationMethods.map(verificationMethodIdentifierToMethod),
+            );
             await this.outgoingRequestProcessor.makeOutgoingRequest(outgoingRequest);
             return this.makeVerificationRequest(request);
         } finally {
@@ -1447,7 +1477,7 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
         const userSignatures = sigs.get(this.userId) || {};
 
         const canonalizedJson = anotherjson.stringify(obj);
-        const signatures: RustSdkCryptoJs.Signatures = await this.olmMachine.sign(canonalizedJson);
+        const signatures: RustSdkCryptoJs.Signatures = await this.getOlmMachineOrThrow().sign(canonalizedJson);
 
         const map = JSON.parse(signatures.asJSON());
 
@@ -1517,7 +1547,7 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
      */
     public async exportSecretsBundle(): ReturnType<NonNullable<CryptoApi["exportSecretsBundle"]>> {
         const secretsBundle = await this.getOlmMachineOrThrow().exportSecretsBundle();
-        const secrets = secretsBundle.to_json();
+        const secrets = secretsBundle.to_json() as SecretsBundleJson;
         secretsBundle.free();
         return secrets;
     }
@@ -1574,6 +1604,13 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
     public async resetEncryption(authUploadDeviceSigningKeys: UIAuthCallback<void>): Promise<void> {
         this.logger.debug("resetEncryption: resetting encryption");
 
+        // Reset the cross-signing keys first, since this may require authentication.
+        // If the user cancels or fails it, their backup and secret storage are untouched.
+        // The new keys are not exported to secret storage, which is deleted below.
+        await this.crossSigningIdentity.resetCrossSigning(authUploadDeviceSigningKeys, {
+            exportToSecretStorage: false,
+        });
+
         // Delete the dehydrated device, since any existing one will be signed
         // by the wrong cross-signing key
         void this.dehydratedDeviceManager.delete();
@@ -1582,12 +1619,6 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
         await this.backupManager.deleteAllKeyBackupVersions();
 
         await this.deleteSecretStorage();
-
-        // Reset the cross-signing keys
-        await this.crossSigningIdentity.bootstrapCrossSigning({
-            setupNewCrossSigning: true,
-            authUploadDeviceSigningKeys,
-        });
 
         // Create a new key backup
         await this.resetKeyBackup();
@@ -2098,7 +2129,7 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
      * @param name - The name of the secret received.
      */
     public async checkSecrets(name: string): Promise<void> {
-        const pendingValues: Set<string> = await this.olmMachine.getSecretsFromInbox(name);
+        const pendingValues: Set<string> = await this.getOlmMachineOrThrow().getSecretsFromInbox(name);
         for (const value of pendingValues) {
             if (await this.handleSecretReceived(name, value)) {
                 // If we have a valid secret for that name there is no point of processing the other secrets values.
@@ -2108,7 +2139,7 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
         }
 
         // Important to call this after handling the secrets as good hygiene.
-        await this.olmMachine.deleteSecretsFromInbox(name);
+        await this.getOlmMachineOrThrow().deleteSecretsFromInbox(name);
     }
 
     /**
@@ -2226,7 +2257,7 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
     public async pushSecretToVerifiedDevices(name: string): Promise<void> {
         const logger = new LogSpan(this.logger, "pushSecretToVerifiedDevices");
         await this.keyClaimManager.ensureSessionsForUsers(logger, [new RustSdkCryptoJs.UserId(this.userId)]);
-        await this.olmMachine.pushSecretToVerifiedDevices(name);
+        await this.getOlmMachineOrThrow().pushSecretToVerifiedDevices(name);
         this.outgoingRequestsManager.doProcessOutgoingRequests().catch((e) => {
             logger.warn("pushSecretToVerifiedDevices: Error processing outgoing requests", e);
         });

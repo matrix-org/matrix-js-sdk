@@ -16,7 +16,7 @@ limitations under the License.
 
 import "fake-indexeddb/auto";
 
-import type HttpBackend from "matrix-mock-request";
+import type HttpBackend from "../test-utils/HttpBackend";
 import {
     EventTimeline,
     MatrixEvent,
@@ -108,7 +108,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.since).toEqual(syncData.next_batch);
+                    expect(req.queryParams.since).toEqual(syncData.next_batch);
                 })
                 .respond(200, syncData);
 
@@ -353,7 +353,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(JSON.parse(req.queryParams!.filter).room.state.lazy_load_members).toBeTruthy();
+                    expect(JSON.parse(req.queryParams.filter).room.state.lazy_load_members).toBeTruthy();
                 })
                 .respond(200, syncData);
 
@@ -369,7 +369,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(JSON.parse(req.queryParams!.filter).room?.state?.lazy_load_members).toBeFalsy();
+                    expect(JSON.parse(req.queryParams.filter).room?.state?.lazy_load_members).toBeFalsy();
                 })
                 .respond(200, syncData);
 
@@ -479,14 +479,14 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(JSON.parse(req.queryParams!.filter).room.timeline.limit).toEqual(1);
+                    expect(JSON.parse(req.queryParams.filter).room.timeline.limit).toEqual(1);
                 })
                 .respond(200, syncData);
             // 2nd request
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.filter).toEqual("a filter id");
+                    expect(req.queryParams.filter).toEqual("a filter id");
                 })
                 .respond(200, syncData);
 
@@ -500,7 +500,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.filter).toEqual("a filter id");
+                    expect(req.queryParams.filter).toEqual("a filter id");
                 })
                 .respond(200, syncData);
 
@@ -1441,7 +1441,7 @@ describe("MatrixClient syncing", () => {
 
         describe("msc4222", () => {
             const roomOneSyncOne = {
-                "timeline": {
+                timeline: {
                     events: [
                         utils.mkMessage({
                             room: roomOne,
@@ -1450,7 +1450,7 @@ describe("MatrixClient syncing", () => {
                         }),
                     ],
                 },
-                "org.matrix.msc4222.state_after": {
+                state_after: {
                     events: [
                         utils.mkEvent({
                             type: "m.room.name",
@@ -1480,7 +1480,7 @@ describe("MatrixClient syncing", () => {
                 },
             };
             const roomOneSyncTwo = {
-                "org.matrix.msc4222.state_after": {
+                state_after: {
                     events: [
                         utils.mkEvent({
                             type: "m.room.topic",
@@ -1490,7 +1490,7 @@ describe("MatrixClient syncing", () => {
                         }),
                     ],
                 },
-                "state": {
+                state: {
                     events: [
                         utils.mkEvent({
                             type: "m.room.name",
@@ -1545,6 +1545,42 @@ describe("MatrixClient syncing", () => {
                     );
                 });
             });
+        });
+    });
+
+    describe("msc4354 sticky events", () => {
+        it("should assign the room to events from the sticky section", async () => {
+            // Servers serialise /sync events without a room_id
+            const stickyEvent = {
+                event_id: "$sticky",
+                type: "org.example.any_type",
+                content: { msc4354_sticky_key: "foobar" },
+                msc4354_sticky: { duration_ms: 15000 },
+                sender: otherUserId,
+                origin_server_ts: Date.now(),
+                unsigned: { msc4354_sticky_duration_ttl_ms: 15000 },
+            };
+            httpBackend!.when("GET", "/sync").respond(200, {
+                next_batch: "batch_token",
+                rooms: {
+                    join: {
+                        [roomOne]: {
+                            timeline: {
+                                events: [utils.mkMessage({ room: roomOne, user: otherUserId, msg: "hello" })],
+                            },
+                            msc4354_sticky: { events: [stickyEvent] },
+                        },
+                    },
+                },
+            });
+
+            client!.startClient();
+            await Promise.all([httpBackend!.flushAllExpected(), awaitSyncEvent()]);
+
+            const room = client!.getRoom(roomOne)!;
+            const event = room._unstable_getKeyedStickyEvent(otherUserId, "org.example.any_type", "foobar");
+            expect(event?.getId()).toBe("$sticky");
+            expect(event?.getRoomId()).toBe(roomOne);
         });
     });
 
@@ -2387,7 +2423,7 @@ describe("MatrixClient syncing", () => {
                 httpBackend!
                     .when("GET", "/sync")
                     .check((req) => {
-                        expect(req.queryParams!.filter).toEqual("another_id");
+                        expect(req.queryParams.filter).toEqual("another_id");
                         resolve();
                     })
                     .respond(200, {});
@@ -2458,7 +2494,7 @@ describe("MatrixClient syncing", () => {
                     rooms: {
                         leave: {
                             [roomOne]: {
-                                "org.matrix.msc4222.state_after": {
+                                state_after: {
                                     events: [
                                         utils.mkEvent({
                                             type: "m.room.topic",
@@ -2468,7 +2504,7 @@ describe("MatrixClient syncing", () => {
                                         }),
                                     ],
                                 },
-                                "state": {
+                                state: {
                                     events: [
                                         utils.mkEvent({
                                             type: "m.room.name",

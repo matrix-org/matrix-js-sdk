@@ -30,7 +30,7 @@ import {
 } from "./keybackup.ts";
 import { type ISignatures } from "../@types/signed.ts";
 import { type MatrixEvent } from "../models/event.ts";
-import type { SecretsBundleJson } from "../@types/matrix-sdk-crypto-wasm.d.ts";
+import type { SecretsBundleJson } from "../@types/secrets-bundle.ts";
 
 /**
  * `matrix-js-sdk/lib/crypto-api`: End-to-end encryption support.
@@ -303,6 +303,24 @@ export interface CryptoApi {
     setDeviceVerified(userId: string, deviceId: string, verified?: boolean): Promise<void>;
 
     /**
+     * Mark the given device as locally blocked, or lift the block.
+     *
+     * Blocked devices do not receive any room keys from this device, so they cannot decrypt messages sent from here
+     * afterwards. The state is local to this device (it is not shared with the user's other devices or the server).
+     *
+     * A device has a single local trust state: blocking a locally verified device replaces its verified state, and
+     * {@link CryptoApi.setDeviceVerified} (with either value) replaces the blocked state. Un-blocking leaves the
+     * device unverified.
+     *
+     * @param userId - owner of the device
+     * @param deviceId - unique identifier for the device.
+     * @param blocked - whether to block the device. Defaults to 'true'.
+     *
+     * @throws an error if the device is unknown, or has not published any encryption keys.
+     */
+    setDeviceBlocked(userId: string, deviceId: string, blocked?: boolean): Promise<void>;
+
+    /**
      * Cross-sign one of our own devices.
      *
      * This will create a signature for the device using our self-signing key, and publish that signature.
@@ -457,11 +475,16 @@ export interface CryptoApi {
 
     /**
      * Reset the encryption of the user by going through the following steps:
-     * - Remove the dehydrated device and stop the periodic creation of dehydrated devices.
-     * - Disable backing up room keys and delete any existing backups.
-     * - Remove the default secret storage key from the account data (ie: the recovery key).
-     * - Reset the cross-signing keys.
-     * - Create a new key backup.
+     *
+     * 1. Reset the cross-signing keys, which may require authentication.
+     * 2. Remove the dehydrated device and stop the periodic creation of dehydrated devices.
+     * 3. Disable backing up room keys and delete any existing backups.
+     * 4. Remove the default secret storage key from the account data (ie: the recovery key).
+     * 5. Create a new key backup.
+     *
+     * No changes are made to the crypto store until the cross-signing reset has been authorised.
+     * If the authentication fails or is abandoned, the existing identity, backup and secret
+     * storage, and dehydrated device are all left in place.
      *
      * Note that the dehydrated device will be removed, but will not be replaced
      * and it will not schedule creating new dehydrated devices.  To do this,
@@ -960,6 +983,13 @@ export class DeviceVerificationStatus {
     public readonly localVerified: boolean;
 
     /**
+     * True if the device has been marked as locally blocked via {@link CryptoApi#setDeviceBlocked}.
+     *
+     * No room keys are sent to a blocked device.
+     */
+    public readonly blocked: boolean;
+
+    /**
      * True if the client has been configured to trust cross-signed devices via {@link CryptoApi#setTrustCrossSignedDevices}.
      */
     private readonly trustCrossSignedDevices: boolean;
@@ -976,6 +1006,7 @@ export class DeviceVerificationStatus {
         this.crossSigningVerified = opts.crossSigningVerified ?? false;
         this.tofu = opts.tofu ?? false;
         this.localVerified = opts.localVerified ?? false;
+        this.blocked = opts.blocked ?? false;
         this.trustCrossSignedDevices = opts.trustCrossSignedDevices ?? false;
     }
 

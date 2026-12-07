@@ -86,8 +86,9 @@ import { RoomRetentionPolicy } from "./room-retention.ts";
 // room versions which are considered okay for people to run without being asked
 // to upgrade (ie: "stable"). Eventually, we should remove these when all homeservers
 // return an m.room_versions capability.
-export const KNOWN_SAFE_ROOM_VERSION = "10";
-const SAFE_ROOM_VERSIONS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10"];
+// TODO: This should be removed once https://github.com/matrix-org/matrix-spec-proposals/pull/4582 is merged.
+export const KNOWN_SAFE_ROOM_VERSION = "12";
+const SAFE_ROOM_VERSIONS = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12"];
 
 interface IOpts {
     /**
@@ -141,6 +142,12 @@ export interface ICreateFilterOpts {
     prepopulateTimeline?: boolean;
     useSyncEvents?: boolean;
     pendingEvents?: boolean;
+    /**
+     * Include events from threads in the filtered timeline, as well as those in the main timeline. Useful for
+     * filters such as "all the files in the room". If set, `prepopulateTimeline` is ignored, as the loaded room
+     * timeline does not include thread events.
+     */
+    includeThreadedEvents?: boolean;
 }
 
 export enum RoomEvent {
@@ -148,6 +155,7 @@ export enum RoomEvent {
     Tags = "Room.tags",
     AccountData = "Room.accountData",
     Receipt = "Room.receipt",
+    RetentionChanged = "Room.retentionChanged",
     Name = "Room.name",
     Redaction = "Room.redaction",
     RedactionCancelled = "Room.redactionCancelled",
@@ -231,6 +239,18 @@ export type RoomEventHandlerMap = {
      * ```
      */
     [RoomEvent.Receipt]: (event: MatrixEvent, room: Room) => void;
+    /**
+     * Fires when the room's message retention lifetime changes.
+     * @param room - The room whose retention lifetime changed.
+     * @param maxLifetime - The new lifetime in milliseconds, or null if messages are kept forever.
+     * @example
+     * ```
+     * matrixClient.on("Room.retentionChanged", function(room, maxLifetime){
+     *   var expireBefore = Date.now() - maxLifetime;
+     * });
+     * ```
+     */
+    [RoomEvent.RetentionChanged]: (room: Room, maxLifetime: number | null) => void;
     /**
      * Fires whenever the name of a room is updated.
      * @param room - The room whose Room.name was updated.
@@ -536,6 +556,22 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
         if (this.client?._unstable_shouldApplyMessageRetention) {
             this.retention = new RoomRetentionPolicy(this, client.retentionPolicyService, client.store);
         }
+    }
+
+    /**
+     * Gets the room's message retention lifetime
+     * @returns The lifetime in milliseconds, or null if messages are kept forever
+     */
+    public getRetentionMaxLifetime(): number | null {
+        return this.retention?.getMaxLifetime() ?? null;
+    }
+
+    /**
+     * Stop any background work owned by this room. Call this when the room is being
+     * discarded; the room should not be used afterwards.
+     */
+    public dispose(): void {
+        this.retention?.dispose();
     }
 
     private threadTimelineSetsPromise: Promise<[EventTimelineSet, EventTimelineSet]> | null = null;
@@ -2011,12 +2047,17 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
      */
     public getOrCreateFilteredTimelineSet(
         filter: Filter,
-        { prepopulateTimeline = true, useSyncEvents = true, pendingEvents = true }: ICreateFilterOpts = {},
+        {
+            prepopulateTimeline = true,
+            useSyncEvents = true,
+            pendingEvents = true,
+            includeThreadedEvents = false,
+        }: ICreateFilterOpts = {},
     ): EventTimelineSet {
         if (this.filteredTimelineSets[filter.filterId!]) {
             return this.filteredTimelineSets[filter.filterId!];
         }
-        const opts = Object.assign({ filter, pendingEvents }, this.opts);
+        const opts = Object.assign({ filter, pendingEvents, includeThreadedEvents }, this.opts);
         const timelineSet = new EventTimelineSet(this, opts);
         this.reEmitter.reEmit(timelineSet, [RoomEvent.Timeline, RoomEvent.TimelineReset]);
         if (useSyncEvents) {
@@ -2027,8 +2068,10 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
         const unfilteredLiveTimeline = this.getLiveTimeline();
         // Not all filter are possible to replicate client-side only
         // When that's the case we do not want to prepopulate from the live timeline
-        // as we would get incorrect results compared to what the server would send back
-        if (prepopulateTimeline) {
+        // as we would get incorrect results compared to what the server would send back.
+        // Likewise if the timeline set includes thread events, as they are not in the live timeline: we would then
+        // paginate backwards from the start of the live timeline, missing the thread events within it.
+        if (prepopulateTimeline && !includeThreadedEvents) {
             // populate up the new timelineSet with filtered events from our live
             // unfiltered timeline.
             //
@@ -2935,17 +2978,18 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
         // replace the event source (this will preserve the plaintext payload if
         // any, which is good, because we don't want to try decoding it again).
         localEvent.handleRemoteEcho(remoteEvent.event);
+        this.updatePendingAssociations(oldEventId, newEventId);
 
         const { shouldLiveInRoom, threadId } = this.eventShouldLiveIn(remoteEvent);
         const thread = threadId ? this.getThread(threadId) : null;
         thread?.setEventMetadata(localEvent);
         thread?.timelineSet.handleRemoteEcho(localEvent, oldEventId, newEventId);
 
-        if (shouldLiveInRoom) {
-            for (const timelineSet of this.timelineSets) {
-                // if it's already in the timeline, update the timeline map. If it's not, add it.
-                timelineSet.handleRemoteEcho(localEvent, oldEventId, newEventId);
-            }
+        for (const timelineSet of this.timelineSets) {
+            // Thread events only belong in the timeline sets which include thread events.
+            if (!shouldLiveInRoom && !timelineSet.includeThreadedEvents) continue;
+            // if it's already in the timeline, update the timeline map. If it's not, add it.
+            timelineSet.handleRemoteEcho(localEvent, oldEventId, newEventId);
         }
 
         this.emit(RoomEvent.LocalEchoUpdated, localEvent, this, oldEventId, oldStatus);
@@ -3017,19 +3061,19 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
         if (newStatus == EventStatus.SENT) {
             // update the event id
             event.replaceLocalEventId(newEventId!);
+            this.updatePendingAssociations(oldEventId, newEventId!);
 
             const { shouldLiveInRoom, threadId } = this.eventShouldLiveIn(event);
             const thread = threadId ? this.getThread(threadId) : undefined;
             thread?.setEventMetadata(event);
             thread?.timelineSet.replaceEventId(oldEventId, newEventId!);
 
-            if (shouldLiveInRoom) {
-                // if the event was already in the timeline (which will be the case if
-                // opts.pendingEventOrdering==chronological), we need to update the
-                // timeline map.
-                for (const timelineSet of this.timelineSets) {
-                    timelineSet.replaceEventId(oldEventId, newEventId!);
-                }
+            // if the event was already in the timeline (which will be the case if
+            // opts.pendingEventOrdering==chronological), we need to update the
+            // timeline map. Thread events only belong in the timeline sets which include thread events.
+            for (const timelineSet of this.timelineSets) {
+                if (!shouldLiveInRoom && !timelineSet.includeThreadedEvents) continue;
+                timelineSet.replaceEventId(oldEventId, newEventId!);
             }
         } else if (newStatus == EventStatus.CANCELLED) {
             // remove it from the pending event list, or the timeline.
@@ -3045,6 +3089,39 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
         this.savePendingEvents();
 
         this.emit(RoomEvent.LocalEchoUpdated, event, this, oldEventId, oldStatus);
+    }
+
+    /**
+     * Points pending events which relate to, or redact, a local echo at the remote id it was given when sent.
+     *
+     * This covers pending events restored from the store after a reload, as well as those sent this session, so that
+     * none of them are sent with the local echo's placeholder id.
+     *
+     * @param oldEventId - the local echo's placeholder id
+     * @param newEventId - the remote id of the sent event
+     */
+    private updatePendingAssociations(oldEventId: string, newEventId: string): void {
+        if (oldEventId === newEventId) return;
+        for (const pendingEvent of this.getPendingAssociations(oldEventId)) {
+            pendingEvent.updateAssociatedId(newEventId);
+        }
+    }
+
+    /**
+     * Gets the pending events which relate to, or redact, the given event, such as edits of it which have not been
+     * sent yet.
+     *
+     * @param eventId - the id of the event, which may be a local echo's placeholder id
+     * @returns the pending events, in no particular order
+     *
+     * @internal
+     */
+    public getPendingAssociations(eventId: string): MatrixEvent[] {
+        // match what `MatrixEvent.updateAssociatedId` would update: the relation's target, or else the redacted event
+        return [...this.txnToEvent.values()].filter((pendingEvent) => {
+            const relation = pendingEvent.getRelation();
+            return relation ? relation.event_id === eventId : pendingEvent.event.redacts === eventId;
+        });
     }
 
     private revertRedactionLocalEcho(redactionEvent: MatrixEvent): void {
@@ -3168,7 +3245,14 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
 
             if (shouldLiveInRoom) {
                 this.addLiveEvent(event, options);
-            } else if (!shouldLiveInThread && event.isRelation()) {
+            } else if (shouldLiveInThread) {
+                // Thread events are added to their thread below, but must also be added to any timeline sets which
+                // include thread events. This deliberately bypasses `this.addLiveEvent`, as that would also
+                // synthesize an (unthreaded) read receipt for the event.
+                for (const timelineSet of this.timelineSets) {
+                    if (timelineSet.includeThreadedEvents) timelineSet.addLiveEvent(event, options);
+                }
+            } else if (event.isRelation()) {
                 this.relations.aggregateChildEvent(event);
             }
         }
@@ -3495,6 +3579,12 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
     public _unstable_addStickyEvents(events: MatrixEvent[]): ReturnType<RoomStickyEventsStore["addStickyEvents"]> {
         // ALWAYS filter out any events that are past retention
         events = events.filter((e) => this.retention?.shouldEventBeRetained(e) ?? true);
+
+        // Sticky events must be decrypted before they can be filed under their type and sticky key.
+        // Timeline events are mapped without decryption, so kick it off here.
+        for (const event of events) {
+            void this.client.decryptEventIfNeeded(event);
+        }
 
         return this.stickyEvents.addStickyEvents(events);
     }

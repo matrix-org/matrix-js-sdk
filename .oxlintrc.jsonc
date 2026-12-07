@@ -142,6 +142,7 @@
         "typescript/use-unknown-in-catch-callback-variable": "off",
         "typescript/no-invalid-void-type": "off", // https://github.com/oxc-project/oxc/issues/20280
         "typescript/no-unsafe-enum-comparison": "off",
+        "typescript/no-unsafe-enum-assignment": "off",
         "typescript/no-unnecessary-type-conversion": "off",
         "no-param-reassign": "off",
         "typescript/no-explicit-any": "off",
@@ -183,6 +184,8 @@
                 "typescript/no-floating-promises": "off",
                 "typescript/no-misused-spread": "off",
                 "typescript/consistent-return": "off",
+                // Tests use object literals & mocks in place of class instances extensively
+                "typescript/no-unsafe-class-instance-assignment": "off",
                 "vitest/require-mock-type-parameters": "off",
                 "vitest/no-disabled-tests": "off",
                 "vitest/no-conditional-expect": "off",

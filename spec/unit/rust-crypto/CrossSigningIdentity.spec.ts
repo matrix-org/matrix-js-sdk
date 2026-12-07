@@ -36,12 +36,20 @@ describe("CrossSigningIdentity", () => {
         /** A mock ServerSideSecretStorage which crossSigning is connected to */
         let secretStorage: Mocked<ServerSideSecretStorage>;
 
+        /** A mock uncommitted reset, returned by `olmMachine.resetCrossSigning` */
+        let reset: Mocked<RustSdkCryptoJs.UncommittedCrossSigningReset>;
+
         beforeEach(async () => {
             await RustSdkCryptoJs.initAsync();
 
+            reset = {
+                uploadSigningKeysRequest: "upload-signing-keys-request",
+                commit: vi.fn().mockResolvedValue("upload-signatures-request"),
+            } as unknown as Mocked<RustSdkCryptoJs.UncommittedCrossSigningReset>;
+
             olmMachine = {
                 crossSigningStatus: vi.fn(),
-                bootstrapCrossSigning: vi.fn(),
+                resetCrossSigning: vi.fn().mockResolvedValue(reset),
                 exportCrossSigningKeys: vi.fn(),
                 close: vi.fn(),
             } as unknown as Mocked<RustSdkCryptoJs.OlmMachine>;
@@ -68,22 +76,22 @@ describe("CrossSigningIdentity", () => {
             // in secret storage
             secretStorage.get.mockResolvedValue("base64-saved-in-storage");
             await crossSigning.bootstrapCrossSigning({});
-            expect(olmMachine.bootstrapCrossSigning).not.toHaveBeenCalled();
+            expect(olmMachine.resetCrossSigning).not.toHaveBeenCalled();
             expect(outgoingRequestProcessor.makeOutgoingRequest).not.toHaveBeenCalled();
         });
 
-        it("should call bootstrapCrossSigning if a reset is forced", async () => {
-            olmMachine.bootstrapCrossSigning.mockResolvedValue(
-                [] as unknown as RustSdkCryptoJs.CrossSigningBootstrapRequests,
-            );
-            await crossSigning.bootstrapCrossSigning({ setupNewCrossSigning: true });
-            expect(olmMachine.bootstrapCrossSigning).toHaveBeenCalledWith(true);
+        it("should call resetCrossSigning if a reset is forced", async () => {
+            const authUploadDeviceSigningKeys = vi.fn();
+            await crossSigning.bootstrapCrossSigning({ setupNewCrossSigning: true, authUploadDeviceSigningKeys });
+            expect(olmMachine.resetCrossSigning).toHaveBeenCalled();
+            expect(reset.commit).toHaveBeenCalled();
+            expect(outgoingRequestProcessor.makeOutgoingRequest.mock.calls).toEqual([
+                ["upload-signing-keys-request", authUploadDeviceSigningKeys],
+                ["upload-signatures-request"],
+            ]);
         });
 
         it("Shoud update 4S on reset if 4S is set up", async () => {
-            olmMachine.bootstrapCrossSigning.mockResolvedValue(
-                [] as unknown as RustSdkCryptoJs.CrossSigningBootstrapRequests,
-            );
             secretStorage.hasKey.mockResolvedValue(true);
             olmMachine.exportCrossSigningKeys.mockResolvedValue({
                 masterKey: "base64_aaaaaaaaaa",
@@ -91,21 +99,35 @@ describe("CrossSigningIdentity", () => {
                 userSigningKey: "base64_cccccccc",
             } as unknown as RustSdkCryptoJs.CrossSigningKeyExport);
             await crossSigning.bootstrapCrossSigning({ setupNewCrossSigning: true });
-            expect(olmMachine.bootstrapCrossSigning).toHaveBeenCalledWith(true);
+            expect(olmMachine.resetCrossSigning).toHaveBeenCalled();
             expect(secretStorage.store).toHaveBeenCalledTimes(3);
         });
 
-        it("should call bootstrapCrossSigning if we need new keys", async () => {
+        it("should not commit the reset or update 4S if the key upload fails", async () => {
+            secretStorage.hasKey.mockResolvedValue(true);
+            outgoingRequestProcessor.makeOutgoingRequest.mockRejectedValue(new Error("auth cancelled"));
+            await expect(crossSigning.bootstrapCrossSigning({ setupNewCrossSigning: true })).rejects.toThrow(
+                "auth cancelled",
+            );
+            expect(reset.commit).not.toHaveBeenCalled();
+            expect(secretStorage.store).not.toHaveBeenCalled();
+        });
+
+        it("should not update 4S on reset if asked not to", async () => {
+            secretStorage.hasKey.mockResolvedValue(true);
+            await crossSigning.resetCrossSigning(undefined, { exportToSecretStorage: false });
+            expect(reset.commit).toHaveBeenCalled();
+            expect(secretStorage.store).not.toHaveBeenCalled();
+        });
+
+        it("should call resetCrossSigning if we need new keys", async () => {
             olmMachine.crossSigningStatus.mockResolvedValue({
                 hasMaster: false,
                 hasSelfSigning: false,
                 hasUserSigning: false,
             } as RustSdkCryptoJs.CrossSigningStatus);
-            olmMachine.bootstrapCrossSigning.mockResolvedValue(
-                [] as unknown as RustSdkCryptoJs.CrossSigningBootstrapRequests,
-            );
             await crossSigning.bootstrapCrossSigning({});
-            expect(olmMachine.bootstrapCrossSigning).toHaveBeenCalledWith(true);
+            expect(olmMachine.resetCrossSigning).toHaveBeenCalled();
         });
     });
 });

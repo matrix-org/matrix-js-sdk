@@ -125,7 +125,7 @@ describe("RoomStickyEvents", () => {
                 expect([...stickyEvents.getStickyEvents()]).toEqual([newerEv]);
             });
 
-            it("should prefer the event with the later server-provided TTL over the later intended expiry", () => {
+            it("should prefer the event with the later intended expiry over the later server-provided TTL", () => {
                 const now = Date.now();
                 // Intended to expire at now + 60000 but the server says there are only 5000 left
                 const longIntendedEv = new MatrixEvent({
@@ -135,7 +135,7 @@ describe("RoomStickyEvents", () => {
                     msc4354_sticky: { duration_ms: 60000 },
                     unsigned: { msc4354_sticky_duration_ttl_ms: 5000 },
                 });
-                // Intended to expire at now + 30000 and the server agrees there are 29000 left
+                // Intended to expire at now + 31000 and the server agrees there are 29000 left
                 const shortIntendedEv = new MatrixEvent({
                     ...stickyEvent,
                     event_id: "$short",
@@ -144,7 +144,27 @@ describe("RoomStickyEvents", () => {
                     unsigned: { msc4354_sticky_duration_ttl_ms: 29000 },
                 });
                 add(longIntendedEv, shortIntendedEv);
-                expect([...stickyEvents.getStickyEvents()]).toEqual([shortIntendedEv]);
+                expect([...stickyEvents.getStickyEvents()]).toEqual([longIntendedEv]);
+            });
+
+            it("should order by the uncapped intended expiry", () => {
+                const now = Date.now();
+                // Intended to expire at now + 2h, even though stickiness is capped at 1h
+                const longIntendedEv = new MatrixEvent({
+                    ...stickyEvent,
+                    event_id: "$long",
+                    origin_server_ts: now,
+                    msc4354_sticky: { duration_ms: 7200000 },
+                });
+                // Intended to expire at now + 1h + 1000
+                const shortIntendedEv = new MatrixEvent({
+                    ...stickyEvent,
+                    event_id: "$short",
+                    origin_server_ts: now + 1000,
+                    msc4354_sticky: { duration_ms: 3600000 },
+                });
+                add(longIntendedEv, shortIntendedEv);
+                expect([...stickyEvents.getStickyEvents()]).toEqual([longIntendedEv]);
             });
 
             it("should tie break on the highest event ID when the intended expiry is equal", () => {
@@ -286,6 +306,32 @@ describe("RoomStickyEvents", () => {
             // Then expire the next event
             vi.advanceTimersByTime(1000);
             expect(emitSpy).toHaveBeenCalledWith([], [], [evLater]);
+        });
+        it("should not promote a losing event when the current event expires by its server-provided TTL", () => {
+            vi.setSystemTime(0);
+            // Wins on intended expiry (60000) but the server says there are only 5000 left
+            const currentEv = new MatrixEvent({
+                ...stickyEvent,
+                event_id: "$long",
+                origin_server_ts: 0,
+                msc4354_sticky: { duration_ms: 60000 },
+                unsigned: { msc4354_sticky_duration_ttl_ms: 5000 },
+            });
+            // Loses on intended expiry (31000) but outlives the current event
+            const losingEv = new MatrixEvent({
+                ...stickyEvent,
+                event_id: "$short",
+                origin_server_ts: 1000,
+                msc4354_sticky: { duration_ms: 30000 },
+                unsigned: { msc4354_sticky_duration_ttl_ms: 29000 },
+            });
+            stickyEvents.addStickyEvents([currentEv, losingEv]);
+            expect([...stickyEvents.getStickyEvents()]).toEqual([currentEv]);
+            const emitSpy = vi.fn();
+            stickyEvents.on(RoomStickyEventsEvent.Update, emitSpy);
+            vi.advanceTimersByTime(5000);
+            expect(emitSpy).toHaveBeenCalledWith([], [], [currentEv]);
+            expect([...stickyEvents.getStickyEvents()]).toEqual([]);
         });
         it("should emit two events when both expire at the same time", () => {
             const emitSpy = vi.fn();
@@ -653,6 +699,110 @@ describe("RoomStickyEvents", () => {
             stickyEvents.handleRedaction(unkeyedEv);
             expect(emitSpy).not.toHaveBeenCalled();
             expect([...stickyEvents.getStickyEvents()]).toEqual([keyedEv]);
+        });
+
+        /**
+         * Adds a predecessor and a current event under the same key, plus an unrelated event that
+         * expires first. Expiring the unrelated event makes the timer only track the current event.
+         */
+        function addWithUntrackedPredecessor(predecessorDurationMs: number): {
+            predecessorEv: MatrixEvent;
+            currentEv: MatrixEvent;
+        } {
+            vi.setSystemTime(0);
+            const predecessorEv = new MatrixEvent({
+                ...stickyEvent,
+                event_id: "$predecessor",
+                origin_server_ts: 0,
+                msc4354_sticky: { duration_ms: predecessorDurationMs },
+            });
+            const currentEv = new MatrixEvent({
+                ...stickyEvent,
+                event_id: "$current",
+                origin_server_ts: 1000,
+                msc4354_sticky: { duration_ms: 60000 },
+            });
+            const unrelatedEv = new MatrixEvent({
+                ...stickyEvent,
+                event_id: "$unrelated",
+                sender: "@bob:example.org",
+                origin_server_ts: 0,
+                msc4354_sticky: { duration_ms: 10000 },
+            });
+            stickyEvents.addStickyEvents([predecessorEv, currentEv, unrelatedEv]);
+            vi.advanceTimersByTime(10000);
+            return { predecessorEv, currentEv };
+        }
+
+        it("should not promote an expired predecessor when the current event is redacted", () => {
+            const { currentEv } = addWithUntrackedPredecessor(15000);
+            vi.advanceTimersByTime(6000); // The predecessor has now expired
+            const emitSpy = vi.fn();
+            stickyEvents.on(RoomStickyEventsEvent.Update, emitSpy);
+            stickyEvents.handleRedaction(currentEv);
+            expect(emitSpy).toHaveBeenCalledWith([], [], [currentEv]);
+            expect([...stickyEvents.getStickyEvents()]).toEqual([]);
+        });
+
+        it("should expire a promoted predecessor on time", () => {
+            const { predecessorEv, currentEv } = addWithUntrackedPredecessor(30000);
+            vi.advanceTimersByTime(6000);
+            stickyEvents.handleRedaction(currentEv);
+            expect([...stickyEvents.getStickyEvents()]).toEqual([predecessorEv]);
+            const emitSpy = vi.fn();
+            stickyEvents.on(RoomStickyEventsEvent.Update, emitSpy);
+            vi.advanceTimersByTime(14000); // The predecessor expires at 30000
+            expect(emitSpy).toHaveBeenCalledWith([], [], [predecessorEv]);
+            expect([...stickyEvents.getStickyEvents()]).toEqual([]);
+        });
+    });
+
+    describe("handleRedaction with an expired current event", () => {
+        beforeAll(() => {
+            vi.useFakeTimers();
+        });
+        afterAll(() => {
+            vi.useRealTimers();
+        });
+
+        it("should leave the expiry timer to remove the current event when a predecessor is redacted", () => {
+            vi.setSystemTime(0);
+            const currentEv = new MatrixEvent({
+                ...stickyEvent,
+                event_id: "$current",
+                origin_server_ts: 0,
+                msc4354_sticky: { duration_ms: 60000 },
+            });
+            const predecessorEv = new MatrixEvent({
+                ...stickyEvent,
+                event_id: "$predecessor",
+                origin_server_ts: 0,
+                msc4354_sticky: { duration_ms: 30000 },
+            });
+            stickyEvents.addStickyEvents([currentEv, predecessorEv]);
+            // Both events have expired, but the expiry timer has not fired yet.
+            vi.setSystemTime(60000);
+            const emitSpy = vi.fn();
+            stickyEvents.on(RoomStickyEventsEvent.Update, emitSpy);
+            stickyEvents.handleRedaction(predecessorEv);
+            // Dropping the current event here would mean its removal is never emitted.
+            expect(emitSpy).not.toHaveBeenCalled();
+            expect([...stickyEvents.getStickyEvents()]).toEqual([currentEv]);
+            vi.runOnlyPendingTimers();
+            expect(emitSpy).toHaveBeenCalledWith([], [], [currentEv]);
+            expect([...stickyEvents.getStickyEvents()]).toEqual([]);
+        });
+    });
+
+    describe("clear", () => {
+        it("should clear keyed and unkeyed events", () => {
+            stickyEvents.addStickyEvents([
+                new MatrixEvent({ ...stickyEvent, origin_server_ts: Date.now() }),
+                new MatrixEvent({ ...stickyEvent, event_id: "$unkeyed", content: {}, origin_server_ts: Date.now() }),
+            ]);
+            expect([...stickyEvents.getStickyEvents()]).toHaveLength(2);
+            stickyEvents.clear();
+            expect([...stickyEvents.getStickyEvents()]).toEqual([]);
         });
     });
 });
