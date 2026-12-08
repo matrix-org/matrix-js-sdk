@@ -738,6 +738,74 @@ describe("Thread", () => {
     });
 
     describe("initial events fetch", () => {
+        let previousSupport: FeatureSupport;
+
+        beforeEach(() => {
+            previousSupport = Thread.hasServerSideSupport;
+            Thread.setServerSideSupport(FeatureSupport.Stable);
+        });
+
+        afterEach(() => {
+            Thread.setServerSideSupport(previousSupport);
+        });
+
+        /** A room whose new threads each have a reply, so each fetches its initial events. */
+        function setUpRoom(): { client: MatrixClient; createThread: () => Thread } {
+            const myUserId = "@alice:example.org";
+            const client = new TestClient(myUserId, "DEVICE", "ACCESS_TOKEN", undefined, {
+                timelineSupport: false,
+            }).client;
+            client.supportsThreads = vi.fn().mockReturnValue(true);
+            const room = new Room("!room:z", client, myUserId, {
+                pendingEventOrdering: PendingEventOrdering.Detached,
+            });
+            vi.spyOn(client, "getRoom").mockReturnValue(room);
+            const roots = new Map<string, MatrixEvent>();
+            vi.spyOn(client, "fetchRoomEvent").mockImplementation(
+                async (_roomId, eventId) => roots.get(eventId)!.event,
+            );
+
+            const createThread = (): Thread => {
+                const root = mkMessage({ room: room.roomId, user: myUserId, msg: "Root", event: true });
+                roots.set(root.getId()!, root);
+                const reply = mkMessage({
+                    room: room.roomId,
+                    user: myUserId,
+                    msg: "Reply",
+                    relatesTo: { rel_type: THREAD_RELATION_TYPE.name, event_id: root.getId()! },
+                    event: true,
+                });
+                root.setUnsigned({
+                    "m.relations": {
+                        [THREAD_RELATION_TYPE.name]: {
+                            count: 1,
+                            current_user_participated: true,
+                            latest_event: reply.event,
+                        },
+                    },
+                });
+                return room.createThread(root.getId()!, root, [], false);
+            };
+            return { client, createThread };
+        }
+
+        it("fetches the initial events again after they failed to load", async () => {
+            const { client, createThread } = setUpRoom();
+            vi.spyOn(client, "paginateEventTimeline")
+                .mockRejectedValueOnce(new Error("Network error"))
+                .mockResolvedValue(true);
+            const thread = createThread();
+            await sleep(0);
+            expect(thread.initialEventsFetched).toBe(false);
+
+            // The next update, such as a new reply, tries again
+            thread.addEvents([], false);
+            await sleep(0);
+
+            expect(client.paginateEventTimeline).toHaveBeenCalledTimes(2);
+            expect(thread.initialEventsFetched).toBe(true);
+        });
+
         it("fetches the initial events of at most 3 threads at a time", async () => {
             const previousSupport = Thread.hasServerSideSupport;
             Thread.setServerSideSupport(FeatureSupport.Stable);

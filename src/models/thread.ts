@@ -687,7 +687,8 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
 
         if (!this.initialEventsFetched) {
             if (this.initalEventFetchProm) {
-                await this.initalEventFetchProm;
+                // Another update is fetching them. If that fails, it logs the error and the next update retries.
+                await this.initalEventFetchProm.catch(() => {});
             } else {
                 // fetch initial events to allow proper pagination
                 try {
@@ -728,6 +729,8 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
                 } catch (e) {
                     logger.error("Failed to load start of newly created thread: ", e);
                     this.initialEventsFetched = false;
+                    // Let the next update try again
+                    this.initalEventFetchProm = undefined;
                 }
             }
         }
