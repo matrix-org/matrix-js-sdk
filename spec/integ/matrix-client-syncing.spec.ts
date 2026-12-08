@@ -16,7 +16,7 @@ limitations under the License.
 
 import "fake-indexeddb/auto";
 
-import type HttpBackend from "matrix-mock-request";
+import type HttpBackend from "../test-utils/HttpBackend";
 import {
     EventTimeline,
     MatrixEvent,
@@ -108,7 +108,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.since).toEqual(syncData.next_batch);
+                    expect(req.queryParams.since).toEqual(syncData.next_batch);
                 })
                 .respond(200, syncData);
 
@@ -353,7 +353,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(JSON.parse(req.queryParams!.filter).room.state.lazy_load_members).toBeTruthy();
+                    expect(JSON.parse(req.queryParams.filter).room.state.lazy_load_members).toBeTruthy();
                 })
                 .respond(200, syncData);
 
@@ -369,7 +369,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(JSON.parse(req.queryParams!.filter).room?.state?.lazy_load_members).toBeFalsy();
+                    expect(JSON.parse(req.queryParams.filter).room?.state?.lazy_load_members).toBeFalsy();
                 })
                 .respond(200, syncData);
 
@@ -479,14 +479,14 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(JSON.parse(req.queryParams!.filter).room.timeline.limit).toEqual(1);
+                    expect(JSON.parse(req.queryParams.filter).room.timeline.limit).toEqual(1);
                 })
                 .respond(200, syncData);
             // 2nd request
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.filter).toEqual("a filter id");
+                    expect(req.queryParams.filter).toEqual("a filter id");
                 })
                 .respond(200, syncData);
 
@@ -500,7 +500,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.filter).toEqual("a filter id");
+                    expect(req.queryParams.filter).toEqual("a filter id");
                 })
                 .respond(200, syncData);
 
@@ -2423,7 +2423,7 @@ describe("MatrixClient syncing", () => {
                 httpBackend!
                     .when("GET", "/sync")
                     .check((req) => {
-                        expect(req.queryParams!.filter).toEqual("another_id");
+                        expect(req.queryParams.filter).toEqual("another_id");
                         resolve();
                     })
                     .respond(200, {});

@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import MockHttpBackend from "matrix-mock-request";
+import MockHttpBackend from "../../test-utils/HttpBackend";
 import fetchMock from "@fetch-mock/vitest";
 import { type Mocked } from "vitest";
 import * as RustSdkCryptoJs from "@matrix-org/matrix-sdk-crypto-wasm";
@@ -69,7 +69,7 @@ describe("OutgoingRequestProcessor", () => {
         const httpApi = new MatrixHttpApi(dummyEventEmitter, {
             baseUrl: "https://example.com",
             prefix: "/_matrix",
-            fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+            fetchFn: httpBackend.fetchFn,
             onlyData: true,
         });
 

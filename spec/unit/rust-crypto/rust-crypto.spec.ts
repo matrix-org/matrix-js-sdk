@@ -2725,6 +2725,32 @@ describe("RustCrypto", () => {
             // The dehydrated device was deleted
             expect(dehydratedDeviceIsDeleted).toBeTruthy();
         });
+
+        it("should leave backup, 4S and cross-signing alone if the authentication fails", async () => {
+            fetchMock.get("path:/_matrix/client/v3/room_keys/version", testData.SIGNED_BACKUP_DATA);
+            vi.spyOn(RustBackupManager.prototype, "isKeyBackupTrusted").mockResolvedValue({
+                trusted: true,
+                matchesDecryptionKey: true,
+            });
+
+            const rustCrypto = await makeTestRustCrypto(makeMatrixHttpApi(), undefined, undefined, secretStorage);
+            await waitFor(async () => expect(await rustCrypto.getActiveSessionBackupVersion()).not.toBeNull());
+
+            const authUploadDeviceSigningKeys = vi.fn().mockRejectedValue(new Error("auth cancelled"));
+            await expect(rustCrypto.resetEncryption(authUploadDeviceSigningKeys)).rejects.toThrow("auth cancelled");
+
+            // We deliberately haven't mocked any DELETE routes, so any attempts to delete backups, etc.
+            // would already have failed the test. The backup should therefore still be active.
+            expect(await rustCrypto.getActiveSessionBackupVersion()).toEqual(testData.SIGNED_BACKUP_DATA.version);
+
+            // Same with 4S.
+            expect(secretStorage.store).not.toHaveBeenCalled();
+            expect(secretStorage.setDefaultKeyId).not.toHaveBeenCalled();
+
+            // And the new cross-signing keys should not have been stored
+            const status = await rustCrypto["olmMachine"].crossSigningStatus();
+            expect(status.hasMaster).toBe(false);
+        });
     });
 
     describe("disableKeyStorage", () => {

@@ -15,7 +15,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import MockHttpBackend from "matrix-mock-request";
+import MockHttpBackend from "../test-utils/HttpBackend";
 
 import { AutoDiscoveryAction } from "../../src";
 import { AutoDiscovery } from "../../src/autodiscovery";
@@ -27,7 +27,7 @@ const realAutoDiscoveryFetch: typeof globalThis.fetch = AutoDiscovery.fetchFn;
 describe("AutoDiscovery", function () {
     const getHttpBackend = (): MockHttpBackend => {
         const httpBackend = new MockHttpBackend();
-        AutoDiscovery.setFetchFn(httpBackend.fetchFn as typeof globalThis.fetch);
+        AutoDiscovery.setFetchFn(httpBackend.fetchFn);
         return httpBackend;
     };
 

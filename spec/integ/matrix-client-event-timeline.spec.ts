@@ -894,7 +894,7 @@ describe("MatrixClient event timelines", function () {
             httpBackend
                 .when("GET", "/rooms/!foo%3Abar/messages")
                 .check(function (req) {
-                    const params = req.queryParams!;
+                    const params = req.queryParams;
                     expect(params.dir).toEqual("b");
                     expect(params.from).toEqual("start_token0");
                     expect(params.limit).toEqual("30");
@@ -945,7 +945,7 @@ describe("MatrixClient event timelines", function () {
             httpBackend
                 .when("GET", "/rooms/!foo%3Abar/messages")
                 .check(function (req) {
-                    const params = req.queryParams!;
+                    const params = req.queryParams;
                     expect(params.dir).toEqual("b");
                     expect(params.from).toEqual("start_token0");
                     expect(params.limit).toEqual("30");
@@ -988,7 +988,7 @@ describe("MatrixClient event timelines", function () {
             httpBackend
                 .when("GET", "/rooms/!foo%3Abar/messages")
                 .check(function (req) {
-                    const params = req.queryParams!;
+                    const params = req.queryParams;
                     expect(params.dir).toEqual("f");
                     expect(params.from).toEqual("end_token0");
                     expect(params.limit).toEqual("20");
@@ -1041,7 +1041,7 @@ describe("MatrixClient event timelines", function () {
             httpBackend
                 .when("GET", "/rooms/!foo%3Abar/messages")
                 .check(function (req) {
-                    const params = req.queryParams!;
+                    const params = req.queryParams;
                     expect(params.dir).toEqual("b");
                     expect(params.from).toEqual("start_token0");
                     expect(params.limit).toEqual("30");
