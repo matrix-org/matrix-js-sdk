@@ -18,7 +18,7 @@ import { deepCompare } from "../utils.ts";
 import { type RTCCallCapability, type RTCCallIntent, type Transport, type SlotDescription } from "./types.ts";
 import { type MatrixEvent } from "../models/event.ts";
 import { type Logger, logger } from "../logger.ts";
-import { computeSlotId, slotIdToDescription } from "./utils.ts";
+import { computeSlotId, ROOM_WIDE_CALL_SLOT, slotIdToDescription } from "./utils.ts";
 import {
     checkRtcMembershipData,
     computeRtcIdentityRaw,
@@ -219,52 +219,20 @@ export class CallMembership {
      */
     public get slotId(): string {
         const { kind, data } = this.membershipData;
-        if (data.application === "m.call") {
-            switch (kind) {
-                case MembershipKind.RTC:
-                    return data.slot_id;
-                case MembershipKind.Session:
-                default: {
-                    const [application, id] = [data.application, data.call_id];
 
-                    // INFO_SLOT_ID_LEGACY_CASE  (search for all occurances of this INFO to get the full picture)
-                    // The spec got changed to use `"ROOM"` instead of `""` empyt string for the implicit default call.
-                    // State events still are sent with `""` however. To find other events that should end up in the same call,
-                    // we use the slotId.
-                    // Since the CallMembership is the public representation of a rtc.member event, we just pretend it is a
-                    // "ROOM" slotId/call_id.
-                    // This makes all the remote members work with just this simple trick.
-                    //
-                    // We of course now need to be careful when sending legacy events (state events)
-                    // They get a slotDescription containing "ROOM" since this is what we use starting at the time this comment
-                    // is commited.
-                    //
-                    // See the Other INFO_SLOT_ID_LEGACY_CASE comments to see where we revert back to "" just before sending the event.
-                    let compatibilityAdaptedId: string;
-                    if (id === "") {
-                        compatibilityAdaptedId = "ROOM";
-                        this.logger?.info("use slotId compat hack emptyString -> ROOM");
-                    } else {
-                        compatibilityAdaptedId = id;
-                    }
-                    return computeSlotId({
-                        application,
-                        id: compatibilityAdaptedId,
-                    });
-                }
-            }
+        if (kind === MembershipKind.RTC) {
+            return data.slot_id;
         }
 
-        this.logger?.info("NOT using slotId compat hack emptyString -> ROOM");
-        // This is what the function should look like for any other application that did not
-        // go through a `""`=> `"ROOM"` rename
-        switch (kind) {
-            case MembershipKind.RTC:
-                return data.slot_id;
-            case MembershipKind.Session:
-            default:
-                return computeSlotId({ application: data.application, id: data.call_id });
+        // INFO_SLOT_ID_LEGACY_CASE (search for all occurances of this INFO to get the full picture)
+        // For historic reasons, state events use an empty `call_id` to signal the room-wide call.
+        // Since `CallMembership` is the public representation of a membership event, we report the
+        // slot's full ID here, so that state events and sticky events for the room-wide call end up
+        // in the same session. Any other `call_id` is used as it is.
+        if (data.application === ROOM_WIDE_CALL_SLOT.application && data.call_id === "") {
+            return computeSlotId(ROOM_WIDE_CALL_SLOT);
         }
+        return computeSlotId({ application: data.application, id: data.call_id });
     }
 
     public get deviceId(): string {

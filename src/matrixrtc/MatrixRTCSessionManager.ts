@@ -20,7 +20,7 @@ import { TypedEventEmitter } from "../models/typed-event-emitter.ts";
 import { type Room } from "../models/room.ts";
 import { MatrixRTCSession, MatrixRTCSessionEvent, type MatrixRTCSessionEventHandlerMap } from "./MatrixRTCSession.ts";
 import { type RtcSlotEventContent, type SlotDescription } from "./types.ts";
-import { computeSlotId } from "./utils.ts";
+import { computeSlotId, ROOM_WIDE_CALL_SLOT } from "./utils.ts";
 import { type CallMembership } from "./CallMembership.ts";
 
 export enum MatrixRTCSessionManagerEvents {
@@ -62,7 +62,7 @@ export class MatrixRTCSessionManager extends TypedEventEmitter<MatrixRTCSessionM
     public constructor(
         rootLogger: Logger,
         private client: MatrixClient,
-        private readonly slotDescription: SlotDescription = { application: "m.call", id: "ROOM" }, // Default to the Matrix Call application
+        public readonly slotDescription: SlotDescription = ROOM_WIDE_CALL_SLOT, // Default to the Matrix Call application
     ) {
         super();
         this.logger = rootLogger.getChild(`[MatrixRTCSessionManager ${computeSlotId(slotDescription)}]`);

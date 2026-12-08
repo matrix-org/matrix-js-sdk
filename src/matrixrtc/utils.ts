@@ -71,6 +71,24 @@ export function computeSlotId(slotDescription: SlotDescription): string {
     return `${slotDescription.application}#${slotDescription.id}`;
 }
 
+/**
+ * The slot description of a room-wide call.
+ *
+ * @experimental Note that this is UNSTABLE and may have breaking changes without notice.
+ */
+export const ROOM_WIDE_CALL_SLOT: Readonly<SlotDescription> = Object.freeze({ application: "m.call", id: "ROOM" });
+
+/**
+ * Whether the given slot description is the room-wide call.
+ *
+ * @experimental Note that this is UNSTABLE and may have breaking changes without notice.
+ */
+export function isRoomWideCallSlot(slotDescription: SlotDescription): boolean {
+    return (
+        slotDescription.application === ROOM_WIDE_CALL_SLOT.application && slotDescription.id === ROOM_WIDE_CALL_SLOT.id
+    );
+}
+
 /** The slot ID of the room-wide call. */
 const ROOM_WIDE_CALL_SLOT_ID = "m.call#room";
 
