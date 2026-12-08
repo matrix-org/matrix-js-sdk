@@ -759,6 +759,8 @@ describe("verification", () => {
         });
 
         it("can cancel during the SAS phase", async () => {
+            vi.useRealTimers();
+
             // have alice initiate a verification. She should send a m.key.verification.request
             const [, request] = await Promise.all([
                 expectSendToDeviceMessage("m.key.verification.request"),
@@ -783,8 +785,6 @@ describe("verification", () => {
             // start off the verification process: alice will send an `accept`
             const sendToDevicePromise = expectSendToDeviceMessage("m.key.verification.accept");
             const verificationPromise = verifier.verify();
-            // advance the clock, because the devicelist likes to sleep for 5ms during key downloads
-            vi.advanceTimersByTime(10);
             await sendToDevicePromise;
 
             // now we unceremoniously cancel. We expect the verificatationPromise to reject.
