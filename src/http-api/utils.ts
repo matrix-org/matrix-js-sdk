@@ -35,7 +35,8 @@ export function timeoutSignal(ms: number): AbortSignal {
     }, ms);
 
     // Node.js timers must not keep an otherwise idle process alive. Browser timers return a number.
-    if (typeof timer !== "number") timer.unref();
+    // Browser consumers may only declare numeric handles, so describe the Node.js handle structurally.
+    if (typeof timer !== "number") (timer as { unref(): void }).unref();
 
     return controller.signal;
 }
