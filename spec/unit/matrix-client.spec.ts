@@ -27,6 +27,7 @@ import {
     EXTENDED_PROFILE_CACHE_TTL_MS,
     type IClientWellKnown,
     type IMatrixClientCreateOpts,
+    type IServerVersions,
     type ITurnServerResponse,
     MatrixClient,
     type Store,
@@ -2941,6 +2942,7 @@ describe("MatrixClient", function () {
             getMyMembership: () => KnownMembership.Join,
             updatePendingEvent: (event: MatrixEvent, status: EventStatus) => event.setStatus(status),
             hasEncryptionStateEvent: vi.fn().mockReturnValue(true),
+            getPendingAssociations: () => [],
         } as unknown as Room;
 
         let mockCrypto: Mocked<CryptoBackend>;
@@ -4666,7 +4668,7 @@ describe("MatrixClient", function () {
         });
     });
 
-    describe.each([["getRTCTransports" as const], ["_unstable_getRTCTransports" as const]])("%s", (method) => {
+    describe("getRTCTransports", () => {
         it.each([
             ["org.matrix.msc4143", "/_matrix/client/unstable/org.matrix.msc4143", "rtc_transports"],
             ["org.matrix.msc4143.stable", "/_matrix/client/v1", "transports"],
@@ -4680,7 +4682,7 @@ describe("MatrixClient", function () {
                     prefix,
                 },
             ];
-            expect(await client[method]()).toEqual([
+            expect(await client.getRTCTransports()).toEqual([
                 {
                     type: "livekit",
                     extra_field: "foobar",
@@ -4939,6 +4941,30 @@ describe("MatrixClient", function () {
             expect(await client.getUrlPreview("https://example.org", 60000)).toEqual({
                 "og:title": "Test",
             });
+        });
+    });
+
+    describe("getVersions", () => {
+        it("resolves to the fetched versions even if setAccessToken is called while the request is in flight", async () => {
+            const baseUrl = "https://versions-test.example.org";
+            const firstVersions: IServerVersions = { versions: ["v1.11"], unstable_features: {} };
+            const secondVersions: IServerVersions = { versions: ["v1.12"], unstable_features: {} };
+            const firstRequest = Promise.withResolvers<IServerVersions>();
+
+            fetchMock
+                .getOnce(`${baseUrl}/_matrix/client/versions`, () => firstRequest.promise)
+                .getOnce(`${baseUrl}/_matrix/client/versions`, secondVersions);
+
+            const testClient = createClient({ baseUrl, accessToken: "old-access-token" });
+            const inFlight = testClient.getVersions();
+            await flushPromises();
+
+            testClient.setAccessToken("new-access-token");
+            firstRequest.resolve(firstVersions);
+
+            await expect(inFlight).resolves.toEqual(firstVersions);
+            await expect(testClient.getVersions()).resolves.toEqual(secondVersions);
+            expect(fetchMock.callHistory.calls(`${baseUrl}/_matrix/client/versions`)).toHaveLength(2);
         });
     });
 });

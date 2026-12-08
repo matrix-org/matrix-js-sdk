@@ -624,11 +624,11 @@ describe("MembershipManager", () => {
                     );
                     manager.join([focus]);
                     await vi.advanceTimersByTimeAsync(0);
-                    // The last attempt happens after the join. It must not make the manager throw.
-                    expect(delays()).toEqual([30_000, 15_000, 7500, 7500]);
+                    // Having joined without a delayed leave event, it does not try again after the join.
+                    expect(delays()).toEqual([30_000, 15_000, 7500]);
                     expect(client.sendStateEvent).toHaveBeenCalledTimes(1);
                     await vi.advanceTimersByTimeAsync(60_000);
-                    expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(4);
+                    expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(3);
                     expect(manager.status).toBe(Status.Connected);
                 });
             });
@@ -1601,6 +1601,30 @@ describe("MembershipManager", () => {
 
             expect(unrecoverableError).not.toHaveBeenCalled();
             expect(client.sendStateEvent).toHaveBeenCalled();
+        });
+        it.each([
+            // How Element X passes on a homeserver that has delayed events disabled
+            [
+                "a disabled-by-config error",
+                new MatrixError(
+                    { errcode: "M_FORBIDDEN", error: "Sending delayed events is disabled on this homeserver" },
+                    403,
+                ),
+            ],
+            // How Element Web passes on its own refusal: a widget error without Matrix API error details
+            ["a host error without details", new Error("Error sending event")],
+        ])("stays joined without a delayed leave event after %s", async (_, error) => {
+            const onError = vi.fn();
+            (client._unstable_sendDelayedStateEvent as Mock<any>).mockRejectedValue(error);
+            const manager = new MembershipManager({}, room, client, callSession);
+            manager.join([focus], onError);
+            await waitForMockCall(client.sendStateEvent);
+            await vi.advanceTimersByTimeAsync(10_000);
+
+            expect(onError).not.toHaveBeenCalled();
+            expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(1);
+            expect(client._unstable_restartScheduledDelayedEvent).not.toHaveBeenCalled();
+            expect(manager.status).toBe(Status.Connected);
         });
     });
     describe("probablyLeft", () => {
