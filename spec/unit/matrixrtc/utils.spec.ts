@@ -16,9 +16,50 @@ limitations under the License.
 
 import { describe, expect, it } from "vitest";
 
-import { toStableSlotId, toUnstableSlotId } from "../../../src/matrixrtc/utils.ts";
+import {
+    computeSlotId,
+    isRoomWideCallSlot,
+    isStableOrUnstableRoomWideCallSlotId,
+    ROOM_WIDE_CALL_SLOT,
+    toStableSlotId,
+    toUnstableSlotId,
+} from "../../../src/matrixrtc/utils.ts";
 
 describe("the room-wide call's slot", () => {
+    it("is m.call#room", () => {
+        expect(ROOM_WIDE_CALL_SLOT).toStrictEqual({ application: "m.call", id: "room" });
+        expect(computeSlotId(ROOM_WIDE_CALL_SLOT)).toBe("m.call#room");
+    });
+
+    describe("isRoomWideCallSlot", () => {
+        it("is true for m.call#room", () => {
+            expect(isRoomWideCallSlot({ application: "m.call", id: "room" })).toBe(true);
+        });
+
+        it.each([
+            { application: "m.call", id: "ROOM" },
+            { application: "m.call", id: "Room" },
+            { application: "m.call", id: "" },
+            { application: "m.other", id: "room" },
+            { application: "M.CALL", id: "room" },
+        ])("is false for %j", (slotDescription) => {
+            expect(isRoomWideCallSlot(slotDescription)).toBe(false);
+        });
+    });
+
+    describe("isStableOrUnstableRoomWideCallSlotId", () => {
+        it.each(["m.call#room", "m.call#ROOM"])("is true for %s", (slotId) => {
+            expect(isStableOrUnstableRoomWideCallSlotId(slotId)).toBe(true);
+        });
+
+        it.each(["m.call#Room", "M.CALL#ROOM", "m.call#", "m.call", "m.other#room", "m.other#ROOM", ""])(
+            "is false for %j",
+            (slotId) => {
+                expect(isStableOrUnstableRoomWideCallSlotId(slotId)).toBe(false);
+            },
+        );
+    });
+
     const SLOT_IDS = [
         "m.call#ROOM",
         "m.call#room",

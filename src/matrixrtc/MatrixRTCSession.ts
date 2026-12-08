@@ -53,7 +53,14 @@ import { ToDeviceKeyTransport } from "./ToDeviceKeyTransport.ts";
 import { TypedReEmitter } from "../ReEmitter.ts";
 import { type IContent, type MatrixEvent } from "../models/event.ts";
 import { RoomStickyEventsEvent, type RoomStickyEventsMap } from "../models/room-sticky-events.ts";
-import { computeSlotId, getSlotEventContent, isSlotClosed, isSlotOpen } from "./utils.ts";
+import {
+    computeSlotId,
+    getSlotEventContent,
+    isRoomWideCallSlot,
+    isStableOrUnstableRoomWideCallSlotId,
+    isSlotClosed,
+    isSlotOpen,
+} from "./utils.ts";
 
 /**
  * Events emitted by MatrixRTCSession
@@ -540,6 +547,15 @@ export class MatrixRTCSession extends TypedEventEmitter<
         this.logger = rootLogger.getChild(
             `[MatrixRTCSession ${roomSubset.roomId} ${slotDescription.application}#${slotDescription.id}]`,
         );
+
+        if (
+            isStableOrUnstableRoomWideCallSlotId(computeSlotId(slotDescription)) &&
+            !isRoomWideCallSlot(slotDescription)
+        ) {
+            this.logger.warn(
+                `Session created for slot ID ${computeSlotId(slotDescription)}, which is no longer considered the room-wide call.`,
+            );
+        }
 
         this.roomSubset.on(RoomStateEvent.Members, this.onRoomMemberUpdate);
         this.roomSubset.on(RoomStateEvent.Events, this.onRoomStateEvent);

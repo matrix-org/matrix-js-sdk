@@ -53,7 +53,7 @@ import {
 
 const mockFocus = { type: "mock" };
 
-const callSession = { id: "ROOM", application: "m.call" };
+const callSession = { id: "room", application: "m.call" };
 
 describe("MatrixRTCSession", () => {
     let client: MatrixClient;
@@ -171,12 +171,12 @@ describe("MatrixRTCSession", () => {
                 );
                 await sess.initialMembershipCalculated;
                 expect(sess?.memberships.length).toEqual(1);
-                expect(sess?.memberships[0].slotDescription.id).toEqual("ROOM");
+                expect(sess?.memberships[0].slotDescription.id).toEqual("room");
                 expect(sess?.memberships[0].scope).toEqual(testConfig.testCreateSticky ? undefined : "m.room");
                 expect(sess?.memberships[0].applicationData).toEqual({ type: "m.call" });
                 expect(sess?.memberships[0].deviceId).toEqual("AAAAAAA");
                 expect(sess?.memberships[0].isExpired()).toEqual(false);
-                expect(sess?.slotDescription.id).toEqual("ROOM");
+                expect(sess?.slotDescription.id).toEqual("room");
             });
 
             it("ignores memberships where application is not m.call", () => {
@@ -420,12 +420,12 @@ describe("MatrixRTCSession", () => {
                     callSession,
                     testConfig.createWithDefaults ? undefined : testConfig,
                 );
-                expect(sess.slotId).toBe("m.call#ROOM");
+                expect(sess.slotId).toBe("m.call#room");
             });
         },
     );
 
-    describe("the application type is part of slot IDs", () => {
+    describe("which memberships are in the room-wide call", () => {
         const stateMembership = (application: string, callId: string): MembershipData => ({
             ...sessionMembershipTemplate,
             application,
@@ -438,20 +438,41 @@ describe("MatrixRTCSession", () => {
         });
 
         it.each([
-            ["a state event of the same application", stateMembership("m.call", "ROOM"), false, true],
-            ["a sticky event of the same application", stickyMembership("m.call", "m.call#ROOM"), true, true],
-            ["a state event of another application", stateMembership("org.example", "ROOM"), false, false],
-            ["a sticky event of another application", stickyMembership("org.example", "org.example#ROOM"), true, false],
-        ])("%s", async (_name, membership, sticky, isMember) => {
+            ["a state event with an empty call_id", stateMembership("m.call", ""), false, true],
+            ["a state event with a call_id of room", stateMembership("m.call", "room"), false, true],
+            ["a state event with a call_id of ROOM", stateMembership("m.call", "ROOM"), false, false],
+            ["a sticky event naming m.call#room", stickyMembership("m.call", "m.call#room"), true, true],
+            ["a sticky event naming m.call#ROOM", stickyMembership("m.call", "m.call#ROOM"), true, false],
+            ["a state event of another application", stateMembership("org.example", "room"), false, false],
+            ["a sticky event of another application", stickyMembership("org.example", "org.example#room"), true, false],
+        ])("%s: %s", async (_name, membership, sticky, isMember) => {
             const mockRoom = makeMockRoom([membership], sticky);
-            sess = MatrixRTCSession.sessionForSlot(client, mockRoom, { application: "m.call", id: "ROOM" });
+            sess = MatrixRTCSession.sessionForSlot(client, mockRoom, { application: "m.call", id: "room" });
             await sess.initialMembershipCalculated;
             expect(sess.memberships).toHaveLength(isMember ? 1 : 0);
         });
 
+        it("the default session of a client is for the room-wide call", async () => {
+            const mockRoom = makeMockRoom([sessionMembershipTemplate], false);
+            sess = client.matrixRTC.getRoomSession(mockRoom);
+            await sess.initialMembershipCalculated;
+            expect(client.matrixRTC.slotDescription).toStrictEqual({ application: "m.call", id: "room" });
+            expect(sess.slotId).toBe("m.call#room");
+            expect(sess.memberships).toHaveLength(1);
+        });
+
+        it("a session using the unstable slot ID is a different call", async () => {
+            const mockRoom = makeMockRoom([sessionMembershipTemplate], false);
+            sess = MatrixRTCSession.sessionForSlot(client, mockRoom, { application: "m.call", id: "ROOM" });
+            await sess.initialMembershipCalculated;
+            // Nobody who is in the room-wide call is in this one.
+            expect(sess.slotId).toBe("m.call#ROOM");
+            expect(sess.memberships).toHaveLength(0);
+        });
+
         it("a session of another application doesn't hold m.call memberships with the same ID", async () => {
-            const mockRoom = makeMockRoom([stateMembership("m.call", "ROOM")], false);
-            sess = MatrixRTCSession.sessionForSlot(client, mockRoom, { application: "org.example", id: "ROOM" });
+            const mockRoom = makeMockRoom([stateMembership("m.call", "room")], false);
+            sess = MatrixRTCSession.sessionForSlot(client, mockRoom, { application: "org.example", id: "room" });
             await sess.initialMembershipCalculated;
             expect(sess.memberships).toHaveLength(0);
         });
@@ -480,12 +501,12 @@ describe("MatrixRTCSession", () => {
             });
             await sess.initialMembershipCalculated;
             expect(sess?.memberships.length).toEqual(1);
-            expect(sess?.memberships[0].slotDescription.id).toEqual("ROOM");
+            expect(sess?.memberships[0].slotDescription.id).toEqual("room");
             expect(sess?.memberships[0].scope).toEqual(undefined);
             expect(sess?.memberships[0].applicationData).toEqual({ type: "m.call" });
             expect(sess?.memberships[0].deviceId).toEqual("AAAAAAA");
             expect(sess?.memberships[0].isExpired()).toEqual(false);
-            expect(sess?.slotDescription.id).toEqual("ROOM");
+            expect(sess?.slotDescription.id).toEqual("room");
         });
         it("ignores left sticky memberships", async () => {
             const mockRoom = makeMockRoom([]);
@@ -493,7 +514,7 @@ describe("MatrixRTCSession", () => {
                 const ev = mockRTCEvent(
                     {
                         user_id: "@left:user.example",
-                        slot_id: "m.call#ROOM",
+                        slot_id: "m.call#room",
                         member: { id: "MEMBER", membership: "leave" },
                         msc4354_sticky_key: "MEMBER",
                     },
@@ -516,7 +537,7 @@ describe("MatrixRTCSession", () => {
                 const ev = mockRTCEvent(
                     {
                         user_id: "@left:user.example",
-                        slot_id: "m.call#ROOM",
+                        slot_id: "m.call#room",
                         member: { id: "MEMBER", membership: "leave" },
                         leave_reason: { code: "leave" },
                         msc4354_sticky_key: "MEMBER",
@@ -586,7 +607,7 @@ describe("MatrixRTCSession", () => {
             const memberships = sess.memberships;
             expect(memberships.length).toEqual(2);
             expect(memberships[0].sender).toEqual(stickyUserId);
-            expect(memberships[0].slotDescription.id).toEqual("ROOM");
+            expect(memberships[0].slotDescription.id).toEqual("room");
             expect(memberships[0].scope).toEqual(undefined);
             expect(memberships[0].applicationData).toEqual({ type: "m.call" });
             expect(memberships[0].deviceId).toEqual("AAAAAAA");
@@ -595,7 +616,7 @@ describe("MatrixRTCSession", () => {
             // Then state
             expect(memberships[1].sender).toEqual(sessionMembershipTemplate.user_id);
 
-            expect(sess?.slotDescription.id).toEqual("ROOM");
+            expect(sess?.slotDescription.id).toEqual("room");
         });
         it("handles an incoming sticky event to an existing session", async () => {
             const mockRoom = makeMockRoom([sessionMembershipTemplate], false);
@@ -785,8 +806,8 @@ describe("MatrixRTCSession", () => {
                 null,
                 EventType.RTCNotification,
                 {
-                    "slot_id": "m.call#ROOM",
-                    "msc4354_sticky_key": "m.call#ROOM",
+                    "slot_id": "m.call#room",
+                    "msc4354_sticky_key": "m.call#room",
                     "m.mentions": { user_ids: [], room: true },
                     "notification_type": "ring",
                     "m.relates_to": {
@@ -802,8 +823,8 @@ describe("MatrixRTCSession", () => {
             // And ensure we emitted the DidSendCallNotification event with both payloads
             expect(didSendEventFn).toHaveBeenCalledWith({
                 "event_id": "new-evt",
-                "slot_id": "m.call#ROOM",
-                "msc4354_sticky_key": "m.call#ROOM",
+                "slot_id": "m.call#room",
+                "msc4354_sticky_key": "m.call#room",
                 "lifetime": 90000,
                 "m.mentions": { room: true, user_ids: [] },
                 "m.relates_to": {
@@ -831,8 +852,8 @@ describe("MatrixRTCSession", () => {
             await didSendNotification;
 
             const expectedContent = {
-                "slot_id": "m.call#ROOM",
-                "msc4354_sticky_key": "m.call#ROOM",
+                "slot_id": "m.call#room",
+                "msc4354_sticky_key": "m.call#room",
                 "m.mentions": { user_ids: [], room: true },
                 "notification_type": "ring",
                 "m.relates_to": {
@@ -909,8 +930,8 @@ describe("MatrixRTCSession", () => {
                 null,
                 EventType.RTCNotification,
                 {
-                    "slot_id": "m.call#ROOM",
-                    "msc4354_sticky_key": "m.call#ROOM",
+                    "slot_id": "m.call#room",
+                    "msc4354_sticky_key": "m.call#room",
                     "m.mentions": { user_ids: [], room: true },
                     "notification_type": "ring",
                     "m.call.intent": "audio",
@@ -927,8 +948,8 @@ describe("MatrixRTCSession", () => {
             // And ensure we emitted the DidSendCallNotification event with both payloads
             expect(didSendEventFn).toHaveBeenCalledWith({
                 "event_id": "new-evt",
-                "slot_id": "m.call#ROOM",
-                "msc4354_sticky_key": "m.call#ROOM",
+                "slot_id": "m.call#room",
+                "msc4354_sticky_key": "m.call#room",
                 "lifetime": 90000,
                 "m.mentions": { room: true, user_ids: [] },
                 "m.relates_to": {
@@ -1299,6 +1320,27 @@ describe("MatrixRTCSession", () => {
             expect(sess.isSlotOpen()).toBe(false);
         });
 
+        it.each([
+            ["open", openSlotContent],
+            ["closed", closedSlotContent],
+        ])(
+            "a (%s) slot event under the unstable slot ID has no effect on the room-wide call",
+            async (_status, content) => {
+                const mockRoom = makeMockRoom([rtcMembershipTemplate], true);
+                const slotEvent = mockSlotEvent({ application: "m.call", id: "ROOM" }, content, mockRoom.roomId);
+                mockRoomState(mockRoom, [], slotEvent);
+
+                sess = MatrixRTCSession.sessionForSlot(client, mockRoom, callSession);
+                await sess.initialMembershipCalculated;
+
+                expect(sess.getRtcSlot()).toBeUndefined();
+                expect(sess.isSlotClosed()).toBeUndefined();
+                expect(sess.isSlotOpen()).toBeUndefined();
+                // In particular a slot closed under the former name doesn't keep sticky memberships out.
+                expect(sess.memberships).toHaveLength(1);
+            },
+        );
+
         it("ignores sticky RTC memberships once the slot has been closed", async () => {
             const mockRoom = makeMockRoom([rtcMembershipTemplate], true);
             const slotEvent = mockSlotEvent(callSession, closedSlotContent, mockRoom.roomId);
@@ -1396,7 +1438,7 @@ describe("MatrixRTCSession", () => {
                     mockRoom.roomId,
                     EventType.RTCSlot,
                     { status: "open", application: { type: "m.call" } },
-                    "m.call#ROOM",
+                    "m.call#room",
                 );
             });
 
@@ -1407,7 +1449,7 @@ describe("MatrixRTCSession", () => {
                     mockRoom.roomId,
                     EventType.RTCSlot,
                     { status: "open", application: { type: "m.call" }, encryption: perMemberEncryption },
-                    "m.call#ROOM",
+                    "m.call#room",
                 );
             });
 
@@ -1424,7 +1466,7 @@ describe("MatrixRTCSession", () => {
                     mockRoom.roomId,
                     EventType.RTCSlot,
                     { status: "open", application: { type: "m.call" } },
-                    "m.call#ROOM",
+                    "m.call#room",
                 );
             });
 
@@ -1441,7 +1483,7 @@ describe("MatrixRTCSession", () => {
                     mockRoom.roomId,
                     EventType.RTCSlot,
                     { status: "open", application: { type: "m.call" }, encryption: perMemberEncryption },
-                    "m.call#ROOM",
+                    "m.call#room",
                 );
             });
 
@@ -1481,7 +1523,7 @@ describe("MatrixRTCSession", () => {
                     mockRoom.roomId,
                     EventType.RTCSlot,
                     expect.objectContaining({ encryption: perMemberEncryption }),
-                    "m.call#ROOM",
+                    "m.call#room",
                 );
             });
 
@@ -1526,7 +1568,7 @@ describe("MatrixRTCSession", () => {
                     mockRoom.roomId,
                     EventType.RTCSlot,
                     { status: "open", application: { type: "m.call" } },
-                    "m.call#ROOM",
+                    "m.call#room",
                 );
             });
 
@@ -1539,7 +1581,7 @@ describe("MatrixRTCSession", () => {
                     mockRoom.roomId,
                     EventType.RTCSlot,
                     { ...openSlotContent, encryption: perMemberEncryption },
-                    "m.call#ROOM",
+                    "m.call#room",
                 );
             });
 
@@ -1591,7 +1633,7 @@ describe("MatrixRTCSession", () => {
                     mockRoom.roomId,
                     EventType.RTCSlot,
                     { ...existingContent, status: "closed" },
-                    "m.call#ROOM",
+                    "m.call#room",
                 );
             });
 

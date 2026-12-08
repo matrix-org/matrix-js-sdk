@@ -42,6 +42,7 @@ import {
     type MockClient,
 } from "./mocks.ts";
 import { MembershipManager, StickyEventMembershipManager } from "../../../src/matrixrtc/MembershipManager.ts";
+import { ROOM_WIDE_CALL_SLOT } from "../../../src/matrixrtc/utils.ts";
 import { type RtcMembershipData, type SessionMembershipData } from "../../../src/matrixrtc/membershipData/index.ts";
 
 /**
@@ -96,7 +97,7 @@ function rateLimitError(retryAfterSeconds: number): MatrixError {
     );
 }
 
-const callSession = { id: "ROOM", application: "m.call" };
+const callSession = { id: "room", application: "m.call" };
 
 describe("MembershipManager", () => {
     let client: MockClient;
@@ -189,14 +190,41 @@ describe("MembershipManager", () => {
 
             // eslint-disable-next-line @vitest/expect-expect
             it("sends a membership event and schedules delayed leave when joining a call", async () => {
-                // This tests INFO_SLOT_ID_LEGACY_CASE because it is using callSession = { id: "ROOM", application: "m.call" }
+                // This tests INFO_SLOT_ID_LEGACY_CASE because it is using callSession = { id: "room", application: "m.call" }
                 await testSendMembershipEvent(callSession, "");
             });
 
+            it("writes the room-wide call with an empty call_id under the state key clients have always used", async () => {
+                new MembershipManager(undefined, room, client, ROOM_WIDE_CALL_SLOT).join([focus], undefined);
+                await waitForMockCall(client.sendStateEvent, Promise.resolve({ event_id: "id" }));
+                const [, , content, stateKey] = vi.mocked(client.sendStateEvent).mock.calls[0];
+                expect((content as SessionMembershipData).application).toBe("m.call");
+                expect((content as SessionMembershipData).call_id).toBe("");
+                expect(stateKey).toBe("_@alice:example.org_AAAAAAA_m.call");
+                // The delayed leave event goes to the same key.
+                expect(vi.mocked(client._unstable_sendDelayedStateEvent).mock.calls[0][4]).toBe(
+                    "_@alice:example.org_AAAAAAA_m.call",
+                );
+            });
+
+            it("writes the room-wide call under the unprefixed state key in rooms with user-owned state events", async () => {
+                room.getVersion = vi.fn().mockReturnValue("org.matrix.msc3757.default");
+                new MembershipManager(undefined, room, client, ROOM_WIDE_CALL_SLOT).join([focus], undefined);
+                await waitForMockCall(client.sendStateEvent, Promise.resolve({ event_id: "id" }));
+                const [, , content, stateKey] = vi.mocked(client.sendStateEvent).mock.calls[0];
+                expect((content as SessionMembershipData).call_id).toBe("");
+                expect(stateKey).toBe("@alice:example.org_AAAAAAA_m.call");
+            });
+
             // eslint-disable-next-line @vitest/expect-expect
-            it("sends correct call_id and state key when using non empty string. Not using empty string -> ROOM hack. See: INFO_SLOT_ID_LEGACY_CASE", async () => {
+            it("sends correct call_id and state key when using non empty string. Not using empty string -> room hack. See: INFO_SLOT_ID_LEGACY_CASE", async () => {
                 const customCallSession = { id: "custom", application: "m.call" };
                 await testSendMembershipEvent(customCallSession, customCallSession.id);
+            });
+
+            // eslint-disable-next-line @vitest/expect-expect
+            it("treats the slot's former name ROOM as any other slot: no empty call_id", async () => {
+                await testSendMembershipEvent({ id: "ROOM", application: "m.call" }, "ROOM");
             });
 
             it("publishes LiveKit transports under the livekit type only", async () => {
@@ -1862,7 +1890,7 @@ describe("MembershipManager", () => {
                                 device_id: "AAAAAAA",
                                 membership: "join",
                             },
-                            slot_id: "m.call#ROOM",
+                            slot_id: "m.call#room",
                             transports: {
                                 // The transport is published under the stable type only.
                                 published: [{ type: "m.livekit", livekit_service_url: focus.livekit_service_url }],
@@ -1881,7 +1909,7 @@ describe("MembershipManager", () => {
                         null,
                         "m.rtc.member",
                         {
-                            slot_id: "m.call#ROOM",
+                            slot_id: "m.call#room",
                             member: { id: "@alice:example.org:AAAAAAA_m.call", membership: "leave" },
                             msc4354_sticky_key: "@alice:example.org:AAAAAAA_m.call",
                         },
@@ -1995,7 +2023,7 @@ describe("MembershipManager", () => {
                     null,
                     "m.rtc.member",
                     {
-                        slot_id: "m.call#ROOM",
+                        slot_id: "m.call#room",
                         member: { id: "@alice:example.org:AAAAAAA_m.call", membership: "leave" },
                         msc4354_sticky_key: "@alice:example.org:AAAAAAA_m.call",
                     },

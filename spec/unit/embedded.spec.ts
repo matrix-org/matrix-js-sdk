@@ -1049,13 +1049,13 @@ describe("RoomWidgetClient", () => {
                 expect(widgetApi.requestCapability).toHaveBeenCalledWith(MatrixCapabilities.MSC4407SendStickyEvent);
                 doesServerSupportUnstableFeatureMock.mockClear();
                 await client._unstable_sendStickyEvent("!1:example.org", 2000, null, EventType.RTCMembershipStable, {
-                    slot_id: "m.call#ROOM",
+                    slot_id: "m.call#room",
                     member: { id: "test", membership: "leave" },
                     msc4354_sticky_key: "test",
                 });
                 expect(widgetApi.sendRoomEvent).toHaveBeenCalledWith(
                     EventType.RTCMembershipStable,
-                    { slot_id: "m.call#ROOM", member: { id: "test", membership: "leave" }, msc4354_sticky_key: "test" },
+                    { slot_id: "m.call#room", member: { id: "test", membership: "leave" }, msc4354_sticky_key: "test" },
                     "!1:example.org",
                     undefined,
                     2000,
@@ -1069,7 +1069,7 @@ describe("RoomWidgetClient", () => {
                 await makeClient({ sendEvent: [EventType.RTCMembershipStable], sendSticky: true });
                 await expect(
                     client._unstable_sendStickyEvent("!1:example.org", duration, null, EventType.RTCMembershipStable, {
-                        slot_id: "m.call#ROOM",
+                        slot_id: "m.call#room",
                         member: { id: "test", membership: "leave" },
                         msc4354_sticky_key: "test",
                     }),
@@ -1121,7 +1121,7 @@ describe("RoomWidgetClient", () => {
                     sender: "@alice:example.org",
                     msc4354_sticky: { duration_ms: 1200000 },
                     content: {
-                        slot_id: "m.call#ROOM",
+                        slot_id: "m.call#room",
                         member: { id: "test", membership: "leave" },
                         msc4354_sticky_key: "test",
                     },
@@ -1138,7 +1138,7 @@ describe("RoomWidgetClient", () => {
                     sender: "@alice:example.org",
                     msc4354_sticky: { duration_ms: 1200000 },
                     content: {
-                        slot_id: "m.call#ROOM",
+                        slot_id: "m.call#room",
                         member: { id: "test", membership: "leave" },
                         msc4354_sticky_key: "test",
                     },
@@ -1181,7 +1181,7 @@ describe("RoomWidgetClient", () => {
                 widgetApi.hasCapability.mockReturnValue(false);
                 await expect(
                     client._unstable_sendStickyEvent("!1:example.org", 2000, null, EventType.RTCMembershipStable, {
-                        slot_id: "m.call#ROOM",
+                        slot_id: "m.call#room",
                         member: { id: "test", membership: "leave" },
                         msc4354_sticky_key: "test",
                     }),
@@ -1205,7 +1205,7 @@ describe("RoomWidgetClient", () => {
                     2000,
                     null,
                     EventType.RTCMembershipStable,
-                    { slot_id: "m.call#ROOM", member: { id: "test", membership: "leave" }, msc4354_sticky_key: "test" },
+                    { slot_id: "m.call#room", member: { id: "test", membership: "leave" }, msc4354_sticky_key: "test" },
                 );
                 await expect(promise).rejects.toThrow(UnsupportedStickyEventsEndpointError);
                 await expect(promise).rejects.toMatchObject({ clientEndpoint: "sendStickyEvent", cause: hostError });
@@ -1251,7 +1251,7 @@ describe("RoomWidgetClient", () => {
 
                 await expect(
                     client._unstable_sendStickyEvent("!1:example.org", 2000, null, EventType.RTCMembershipStable, {
-                        slot_id: "m.call#ROOM",
+                        slot_id: "m.call#room",
                         member: { id: "test", membership: "leave" },
                         msc4354_sticky_key: "test",
                     }),
@@ -1509,7 +1509,7 @@ describe("RoomWidgetClient", () => {
         const body = {
             url: "wss://livekit.example.org",
             room_id: "!1:example.org",
-            slot_id: "m.call#ROOM",
+            slot_id: "m.call#room",
             member_id: "xyzABCDEF10123",
         };
 
@@ -1584,7 +1584,7 @@ describe("RoomWidgetClient", () => {
         const body = {
             url: "wss://livekit.example.org",
             room_id: "!1:example.org",
-            slot_id: "m.call#ROOM",
+            slot_id: "m.call#room",
             member_id: "xyzABCDEF10123",
             delay_id: "1234567890",
         };

@@ -76,7 +76,7 @@ export function computeSlotId(slotDescription: SlotDescription): string {
  *
  * @experimental Note that this is UNSTABLE and may have breaking changes without notice.
  */
-export const ROOM_WIDE_CALL_SLOT: Readonly<SlotDescription> = Object.freeze({ application: "m.call", id: "ROOM" });
+export const ROOM_WIDE_CALL_SLOT: Readonly<SlotDescription> = Object.freeze({ application: "m.call", id: "room" });
 
 /**
  * Whether the given slot description is the room-wide call.
@@ -90,10 +90,19 @@ export function isRoomWideCallSlot(slotDescription: SlotDescription): boolean {
 }
 
 /** The slot ID of the room-wide call. */
-const ROOM_WIDE_CALL_SLOT_ID = "m.call#room";
+const ROOM_WIDE_CALL_SLOT_ID = computeSlotId(ROOM_WIDE_CALL_SLOT);
 
 /** The slot ID of the room-wide call as defined by earlier versions of MSC4196. */
 const ROOM_WIDE_CALL_SLOT_ID_UNSTABLE = "m.call#ROOM";
+
+/**
+ * Whether the given slot ID identifies the room-wide call in either its stable or unstable spelling.
+ *
+ * @experimental Note that this is UNSTABLE and may have breaking changes without notice.
+ */
+export function isStableOrUnstableRoomWideCallSlotId(slotId: string): boolean {
+    return slotId === ROOM_WIDE_CALL_SLOT_ID || slotId === ROOM_WIDE_CALL_SLOT_ID_UNSTABLE;
+}
 
 /**
  * If called with the unstable slot ID `m.call#ROOM`, returns its stable identifier `m.call#room`.
