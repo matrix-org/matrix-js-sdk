@@ -866,6 +866,42 @@ describe("Thread", () => {
                 Thread.setServerSideSupport(previousSupport);
             }
         });
+
+        describe("fetchInitialEvents", () => {
+            it.each([
+                ["waiting for a free slot", false],
+                ["not asked for a slot yet", true],
+            ])("fetches them without waiting for other threads, for a thread %s", async (_, beforeAsking) => {
+                const { client, createThread } = setUpRoom();
+                const pending: (() => void)[] = [];
+                vi.spyOn(client, "paginateEventTimeline").mockImplementation(
+                    () => new Promise((resolve) => pending.push(() => resolve(true))),
+                );
+                // Three threads take every slot
+                for (let i = 0; i < 3; i++) createThread();
+                const opened = createThread();
+                if (!beforeAsking) await sleep(0);
+
+                const fetched = opened.fetchInitialEvents();
+                await sleep(0);
+
+                expect(client.paginateEventTimeline).toHaveBeenCalledTimes(4);
+                pending[3]();
+                await expect(fetched).resolves.toBe(true);
+                for (const finish of pending) finish();
+                await sleep(0);
+            });
+
+            it("tries again after they failed to load", async () => {
+                const { client, createThread } = setUpRoom();
+                vi.spyOn(client, "paginateEventTimeline").mockRejectedValue(new Error("Network error"));
+                const thread = createThread();
+
+                await expect(thread.fetchInitialEvents()).resolves.toBe(false);
+                vi.mocked(client.paginateEventTimeline).mockResolvedValue(true);
+                await expect(thread.fetchInitialEvents()).resolves.toBe(true);
+            });
+        });
     });
 
     describe("addEvent", () => {

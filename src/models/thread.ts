@@ -75,19 +75,30 @@ export function determineFeatureSupport(stable: boolean, unstable: boolean): Fea
  */
 const MAX_CONCURRENT_INITIAL_FETCHES = 3;
 let runningInitialFetches = 0;
-const waitingInitialFetches: (() => void)[] = [];
+/** Threads waiting for a free slot, in the order they asked for one, with the function that starts their fetch. */
+const waitingInitialFetches = new Map<Thread, () => void>();
+/** Threads that don't wait for a free slot, see {@link Thread.fetchInitialEvents}. */
+const urgentInitialFetches = new WeakSet<Thread>();
 
-async function withInitialFetchSlot<T>(fn: () => Promise<T>): Promise<T> {
-    if (runningInitialFetches >= MAX_CONCURRENT_INITIAL_FETCHES) {
-        await new Promise<void>((resolve) => waitingInitialFetches.push(resolve));
+async function withInitialFetchSlot<T>(thread: Thread, fn: () => Promise<T>): Promise<T> {
+    if (runningInitialFetches >= MAX_CONCURRENT_INITIAL_FETCHES && !urgentInitialFetches.has(thread)) {
+        await new Promise<void>((resolve) => waitingInitialFetches.set(thread, resolve));
     }
     runningInitialFetches++;
     try {
         return await fn();
     } finally {
         runningInitialFetches--;
-        waitingInitialFetches.shift()?.();
+        const [next] = waitingInitialFetches.keys();
+        if (next) startWaitingInitialFetch(next);
     }
+}
+
+/** Start the initial events fetch of a thread if it is waiting for a free slot. */
+function startWaitingInitialFetch(thread: Thread): void {
+    const start = waitingInitialFetches.get(thread);
+    waitingInitialFetches.delete(thread);
+    start?.();
 }
 
 export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerMap> {
@@ -706,7 +717,7 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
                         this.timelineSet.addEventsToTimeline([this.rootEvent], true, false, this.liveTimeline, null);
                         this.liveTimeline.setPaginationToken(null, Direction.Backward);
                     } else {
-                        this.initalEventFetchProm = withInitialFetchSlot(() =>
+                        this.initalEventFetchProm = withInitialFetchSlot(this, () =>
                             this.client.paginateEventTimeline(this.liveTimeline, { backwards: true }),
                         );
                         await this.initalEventFetchProm;
@@ -736,6 +747,20 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
         }
 
         this.emit(ThreadEvent.Update, this);
+    }
+
+    /**
+     * Fetch the thread's initial events if they aren't fetched yet, without waiting for other threads to fetch theirs.
+     * Call it when the user opens the thread, so that it doesn't wait behind every thread of a thread list.
+     *
+     * @returns whether the initial events are fetched. If fetching them fails, the next call tries again.
+     */
+    public async fetchInitialEvents(): Promise<boolean> {
+        if (this.initialEventsFetched) return true;
+        urgentInitialFetches.add(this);
+        startWaitingInitialFetch(this);
+        await this.updateThreadMetadata();
+        return this.initialEventsFetched;
     }
 
     // XXX: Workaround for https://github.com/matrix-org/matrix-spec-proposals/pull/2676/files#r827240084
