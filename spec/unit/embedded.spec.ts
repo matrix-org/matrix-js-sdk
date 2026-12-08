@@ -1541,6 +1541,23 @@ describe("RoomWidgetClient", () => {
             expect(widgetApi.getRtcLivekitToken).toHaveBeenCalledWith({ ...body, server_name: "example.org" });
         });
 
+        it.each(["m.call#room", "m.call#ROOM", "org.example#some-slot"])(
+            "hands the slot ID %s to the host as it is",
+            async (slot_id) => {
+                widgetApi.getRtcLivekitToken.mockResolvedValue({ jwt: "thejwt" });
+
+                await makeClient({ rtcLivekitGetToken: true }, undefined, "@alice:example.org");
+                const featureLookup = vi.spyOn(client, "doesServerSupportUnstableFeature");
+                await client.getLivekitToken({ ...body, slot_id });
+                expect(widgetApi.getRtcLivekitToken).toHaveBeenCalledWith({
+                    ...body,
+                    slot_id,
+                    server_name: "example.org",
+                });
+                expect(featureLookup).not.toHaveBeenCalled();
+            },
+        );
+
         it("throws if the server name cannot be determined", async () => {
             await makeClient({ rtcLivekitGetToken: true });
             await expect(client.getLivekitToken(body)).rejects.toThrow("server name");
@@ -1591,6 +1608,17 @@ describe("RoomWidgetClient", () => {
             expect(await client.delegateDelayedLeave(body)).toEqual({});
             expect(widgetApi.delegateRtcLivekitDelayedLeave).toHaveBeenCalledWith(body);
         });
+
+        it.each(["m.call#room", "m.call#ROOM", "org.example#some-slot"])(
+            "hands the slot ID %s to the host as it is",
+            async (slot_id) => {
+                await makeClient({ rtcLivekitDelegateDelayedLeave: true });
+                const featureLookup = vi.spyOn(client, "doesServerSupportUnstableFeature");
+                await client.delegateDelayedLeave({ ...body, slot_id });
+                expect(widgetApi.delegateRtcLivekitDelayedLeave).toHaveBeenCalledWith({ ...body, slot_id });
+                expect(featureLookup).not.toHaveBeenCalled();
+            },
+        );
 
         it("propagates errors from the host", async () => {
             const error = new Error("Missing capability");

@@ -854,6 +854,8 @@ export class RoomWidgetClient extends MatrixClient {
     public override async getLivekitToken(body: LivekitGetTokenRequest): Promise<LivekitGetTokenResponse> {
         const serverName = body.server_name ?? this.getDomain();
         if (serverName === null) throw new Error("Cannot determine the server name to request a token from");
+        // We deliberately pass on the `slot_id` unchanged here and rely on the host mapping it to
+        // the right shape for the endpoint it ends up using.
         const { jwt } = await this.widgetApi
             .getRtcLivekitToken({ ...body, server_name: serverName })
             .catch(timeoutToConnectionError);
@@ -870,6 +872,8 @@ export class RoomWidgetClient extends MatrixClient {
      * throws).
      */
     public override async delegateDelayedLeave(body: LivekitDelegateDelayedLeaveRequest): Promise<EmptyObject> {
+        // We deliberately pass on the `slot_id` unchanged here and rely on the host mapping it to
+        // the right shape for the endpoint it ends up using.
         await this.widgetApi.delegateRtcLivekitDelayedLeave(body).catch(timeoutToConnectionError);
         return {};
     }

@@ -71,6 +71,32 @@ export function computeSlotId(slotDescription: SlotDescription): string {
     return `${slotDescription.application}#${slotDescription.id}`;
 }
 
+/** The slot ID of the room-wide call. */
+const ROOM_WIDE_CALL_SLOT_ID = "m.call#room";
+
+/** The slot ID of the room-wide call as defined by earlier versions of MSC4196. */
+const ROOM_WIDE_CALL_SLOT_ID_UNSTABLE = "m.call#ROOM";
+
+/**
+ * If called with the unstable slot ID `m.call#ROOM`, returns its stable identifier `m.call#room`.
+ * Otherwise, returns the supplied slot ID unchanged.
+ *
+ * @experimental Note that this is UNSTABLE and may have breaking changes without notice.
+ */
+export function toStableSlotId(slotId: string): string {
+    return slotId === ROOM_WIDE_CALL_SLOT_ID_UNSTABLE ? ROOM_WIDE_CALL_SLOT_ID : slotId;
+}
+
+/**
+ * If called with the stable slot ID `m.call#room`, returns its unstable identifier `m.call#ROOM`.
+ * Otherwise, returns the supplied slot ID unchanged.
+ *
+ * @experimental Note that this is UNSTABLE and may have breaking changes without notice.
+ */
+export function toUnstableSlotId(slotId: string): string {
+    return slotId === ROOM_WIDE_CALL_SLOT_ID ? ROOM_WIDE_CALL_SLOT_ID_UNSTABLE : slotId;
+}
+
 /**
  * Reads the slot state event's content for the given slot description.
  *
