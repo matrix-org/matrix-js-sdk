@@ -1014,9 +1014,10 @@ function isValidMembership(
     slotDescription: SlotDescription,
     logger: Logger,
 ): boolean {
-    if (membership.slotDescription.id !== slotDescription.id) {
+    const expectedSlotId = computeSlotId(slotDescription);
+    if (membership.slotId !== expectedSlotId) {
         logger.info(
-            `Ignoring membership of user ${membership.userId} for a different slot. Theirs: ${JSON.stringify(membership.slotDescription)}, Expected: ${JSON.stringify(slotDescription)}`,
+            `Ignoring membership of user ${membership.userId} for a different slot. Theirs: ${membership.slotId}, Expected: ${expectedSlotId}`,
         );
         return false;
     }

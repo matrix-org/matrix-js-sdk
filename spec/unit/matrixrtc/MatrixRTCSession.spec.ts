@@ -425,6 +425,38 @@ describe("MatrixRTCSession", () => {
         },
     );
 
+    describe("the application type is part of slot IDs", () => {
+        const stateMembership = (application: string, callId: string): MembershipData => ({
+            ...sessionMembershipTemplate,
+            application,
+            call_id: callId,
+        });
+        const stickyMembership = (application: string, slotId: string): MembershipData => ({
+            ...rtcMembershipTemplate,
+            application: { type: application },
+            slot_id: slotId,
+        });
+
+        it.each([
+            ["a state event of the same application", stateMembership("m.call", "ROOM"), false, true],
+            ["a sticky event of the same application", stickyMembership("m.call", "m.call#ROOM"), true, true],
+            ["a state event of another application", stateMembership("org.example", "ROOM"), false, false],
+            ["a sticky event of another application", stickyMembership("org.example", "org.example#ROOM"), true, false],
+        ])("%s", async (_name, membership, sticky, isMember) => {
+            const mockRoom = makeMockRoom([membership], sticky);
+            sess = MatrixRTCSession.sessionForSlot(client, mockRoom, { application: "m.call", id: "ROOM" });
+            await sess.initialMembershipCalculated;
+            expect(sess.memberships).toHaveLength(isMember ? 1 : 0);
+        });
+
+        it("a session of another application doesn't hold m.call memberships with the same ID", async () => {
+            const mockRoom = makeMockRoom([stateMembership("m.call", "ROOM")], false);
+            sess = MatrixRTCSession.sessionForSlot(client, mockRoom, { application: "org.example", id: "ROOM" });
+            await sess.initialMembershipCalculated;
+            expect(sess.memberships).toHaveLength(0);
+        });
+    });
+
     describe("roomsessionForSlot combined state", () => {
         it("perfers sticky events when both membership and sticky events appear for the same user", async () => {
             // Create a room with identical member state and sticky state for the same user.
