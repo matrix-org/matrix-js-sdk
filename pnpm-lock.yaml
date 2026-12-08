@@ -299,7 +299,7 @@ importers:
         version: 4.4.3(supports-color@11.0.0)
       fake-indexeddb:
         specifier: ^6.2.5
-        version: 6.2.8
+        version: 6.2.9
       fetch-mock:
         specifier: ^12.6.0
         version: 12.6.0
@@ -2118,8 +2118,8 @@ packages:
     resolution: {integrity: sha512-0LNuMvs8/5mRYhnCR4k+lGV7fqPMs6Bnksda4S3zsCUmdxBpAn4zU4NNzXdq1pMKe/H4W5t/zVIDSJ/H3e0vDA==}
     engines: {node: ^18.14.0 || ^20.0.0 || ^22.0.0 || >=24.0.0}
 
-  fake-indexeddb@6.2.8:
-    resolution: {integrity: sha512-mpVW/HLUqwKXJ6F/s0hMgdK1eQfM4ncTHDioNGHWL0WKV3VcZCoZq1NKgboBbAge07aRCO7L48yziKssL59XEQ==}
+  fake-indexeddb@6.2.9:
+    resolution: {integrity: sha512-riYRHgdGy2MzV5yqahreP5RmPUFNSQqQvJo1NfJri+p3OjBE9x1wF4xx1Ibvr47AZEjHOsBUVSLl5ihaGkmEWg==}
     engines: {node: '>=18'}
 
   fd-package-json@2.0.0:
@@ -4354,7 +4354,7 @@ snapshots:
       jest-mock: 30.5.2
       jest-util: 30.5.1
 
-  fake-indexeddb@6.2.8: {}
+  fake-indexeddb@6.2.9: {}
 
   fd-package-json@2.0.0:
     dependencies:
