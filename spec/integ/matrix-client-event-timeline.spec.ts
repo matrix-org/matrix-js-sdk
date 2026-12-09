@@ -144,44 +144,56 @@ const EVENTS = [
     }),
 ];
 
-const THREAD_ROOT = utils.mkEvent({
-    room: roomId,
-    user: userId,
-    type: "m.room.message",
-    content: {
-        body: "thread root",
-        msgtype: "m.text",
-    },
-    unsigned: {
-        "m.relations": {
-            "m.thread": {
-                //"latest_event": undefined,
-                count: 1,
-                current_user_participated: true,
+/**
+ * Creates test data for a thread: a root event, and a reply which is its latest event.
+ *
+ * @param replyBody - the body of the reply
+ * @param replyThreadId - the thread the reply relates to, defaulting to the created root
+ * @returns the root and the reply
+ */
+function mkThread(replyBody: string, replyThreadId?: string): [root: Partial<IEvent>, reply: Partial<IEvent>] {
+    const root = utils.mkEvent({
+        room: roomId,
+        user: userId,
+        type: "m.room.message",
+        content: {
+            body: "thread root",
+            msgtype: "m.text",
+        },
+        unsigned: {
+            "m.relations": {
+                "m.thread": {
+                    count: 1,
+                    current_user_participated: true,
+                },
             },
         },
-    },
-    event: false,
-});
+        event: false,
+    });
 
-const THREAD_REPLY = utils.mkEvent({
-    room: roomId,
-    user: userId,
-    type: "m.room.message",
-    content: {
-        "body": "thread reply",
-        "msgtype": "m.text",
-        "m.relates_to": {
-            // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
-            rel_type: "m.thread",
-            event_id: THREAD_ROOT.event_id,
+    const reply = utils.mkEvent({
+        room: roomId,
+        user: userId,
+        type: "m.room.message",
+        content: {
+            "body": replyBody,
+            "msgtype": "m.text",
+            "m.relates_to": {
+                // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
+                rel_type: "m.thread",
+                event_id: replyThreadId ?? root.event_id,
+            },
         },
-    },
-    event: false,
-});
+        event: false,
+    });
 
-// @ts-ignore we know this is a defined path for THREAD ROOT
-THREAD_ROOT.unsigned["m.relations"]["m.thread"].latest_event = THREAD_REPLY;
+    // @ts-ignore we know this is a defined path for the root
+    root.unsigned["m.relations"]["m.thread"].latest_event = reply;
+
+    return [root, reply];
+}
+
+const [THREAD_ROOT, THREAD_REPLY] = mkThread("thread reply");
 
 const SYNC_THREAD_ROOT = withoutRoomId(THREAD_ROOT);
 const SYNC_THREAD_REPLY = withoutRoomId(THREAD_REPLY);
@@ -1500,44 +1512,7 @@ describe("MatrixClient event timelines", function () {
 
             it("should handle new thread replies by reordering the thread list", async () => {
                 // Test data for a second thread
-                const THREAD2_ROOT = utils.mkEvent({
-                    room: roomId,
-                    user: userId,
-                    type: "m.room.message",
-                    content: {
-                        body: "thread root",
-                        msgtype: "m.text",
-                    },
-                    unsigned: {
-                        "m.relations": {
-                            "m.thread": {
-                                //"latest_event": undefined,
-                                count: 1,
-                                current_user_participated: true,
-                            },
-                        },
-                    },
-                    event: false,
-                });
-
-                const THREAD2_REPLY = utils.mkEvent({
-                    room: roomId,
-                    user: userId,
-                    type: "m.room.message",
-                    content: {
-                        "body": "thread2 reply",
-                        "msgtype": "m.text",
-                        "m.relates_to": {
-                            // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
-                            rel_type: "m.thread",
-                            event_id: THREAD_ROOT.event_id,
-                        },
-                    },
-                    event: false,
-                });
-
-                // @ts-ignore we know this is a defined path for THREAD ROOT
-                THREAD2_ROOT.unsigned["m.relations"]["m.thread"].latest_event = THREAD2_REPLY;
+                const [THREAD2_ROOT, THREAD2_REPLY] = mkThread("thread2 reply", THREAD_ROOT.event_id);
 
                 // Test data for a second reply to the first thread
                 const THREAD_REPLY2 = utils.mkEvent({
@@ -1627,44 +1602,7 @@ describe("MatrixClient event timelines", function () {
 
             it("should not reorder the thread list on other thread updates", async () => {
                 // Test data for a second thread
-                const THREAD2_ROOT = utils.mkEvent({
-                    room: roomId,
-                    user: userId,
-                    type: "m.room.message",
-                    content: {
-                        body: "thread root",
-                        msgtype: "m.text",
-                    },
-                    unsigned: {
-                        "m.relations": {
-                            "m.thread": {
-                                //"latest_event": undefined,
-                                count: 1,
-                                current_user_participated: true,
-                            },
-                        },
-                    },
-                    event: false,
-                });
-
-                const THREAD2_REPLY = utils.mkEvent({
-                    room: roomId,
-                    user: userId,
-                    type: "m.room.message",
-                    content: {
-                        "body": "thread2 reply",
-                        "msgtype": "m.text",
-                        "m.relates_to": {
-                            // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
-                            rel_type: "m.thread",
-                            event_id: THREAD_ROOT.event_id,
-                        },
-                    },
-                    event: false,
-                });
-
-                // @ts-ignore we know this is a defined path for THREAD ROOT
-                THREAD2_ROOT.unsigned["m.relations"]["m.thread"].latest_event = THREAD2_REPLY;
+                const [THREAD2_ROOT, THREAD2_REPLY] = mkThread("thread2 reply", THREAD_ROOT.event_id);
 
                 const THREAD_REPLY_REACTION = utils.mkEvent({
                     room: roomId,
