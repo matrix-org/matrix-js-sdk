@@ -1431,12 +1431,16 @@ export type X509SignFn = (message: Uint8Array, options: X509SignFnOptions) => Pr
  */
 export type X509SignFnOptions = {
     /**
-     * Parse the given PEM-encoded certificate, and determine if it matches the
+     * Parse the given X.509 certificate, and determine if it matches the
      * given User ID.
      *
-     * Returns `false` for unparseable user IDs or certificates.
+     * @param userId - The user ID to be matched against the certificate.
+     * @param certificatePem - PEM-formatted X.509 certificate.
+     *
+     * @returns `true` if the certificate matches `userId`. `false` if the certificate cannot be parsed, or if
+     * the certificate is not for the given user.
      */
-    certMatchesUserId(user_id: string, certificate_pem: string): boolean;
+    certMatchesUserId(userId: string, certificatePem: string): boolean;
 };
 
 /**
