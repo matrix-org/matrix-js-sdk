@@ -97,7 +97,6 @@ import { OutgoingRequestsManager } from "./OutgoingRequestsManager.ts";
 import { PerSessionKeyBackupDownloader } from "./PerSessionKeyBackupDownloader.ts";
 import { DehydratedDeviceManager } from "./DehydratedDeviceManager.ts";
 import { VerificationMethod } from "../types.ts";
-import { keyFromAuthData } from "../common-crypto/key-passphrase.ts";
 import { type UIAuthCallback } from "../interactive-auth.ts";
 import { getHttpUriForMxc } from "../content-repo.ts";
 import { type RoomState } from "../matrix.ts";
@@ -123,7 +122,7 @@ export const MAX_INVITE_ACCEPTANCE_MS_FOR_KEY_BUNDLE = 24 * 60 * 60 * 1000; // 2
  *
  * @internal
  */
-export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventHandlerMap> implements CryptoBackend {
+export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandlerMap> implements CryptoBackend {
     /**
      * The number of iterations to use when deriving a recovery key from a passphrase.
      */
@@ -146,7 +145,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
     private outgoingRequestsManager: OutgoingRequestsManager;
     private readonly perSessionBackupDownloader: PerSessionKeyBackupDownloader;
     private readonly dehydratedDeviceManager: DehydratedDeviceManager;
-    private readonly reemitter = new TypedReEmitter<RustCryptoEvents, CryptoEventHandlerMap>(this);
+    private readonly reemitter = new TypedReEmitter<CryptoEvents, CryptoEventHandlerMap>(this);
 
     public constructor(
         private readonly logger: Logger,
@@ -1489,25 +1488,6 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
     }
 
     /**
-     * Implementation of {@link CryptoApi#restoreKeyBackupWithPassphrase}.
-     */
-    public async restoreKeyBackupWithPassphrase(
-        passphrase: string,
-        opts?: KeyBackupRestoreOpts,
-    ): Promise<KeyBackupRestoreResult> {
-        const backupInfo = await this.backupManager.getServerBackupInfo();
-        if (!backupInfo?.version) {
-            throw new Error("No backup info available");
-        }
-
-        const privateKey = await keyFromAuthData(backupInfo.auth_data, passphrase);
-
-        // Cache the key
-        await this.storeSessionBackupPrivateKey(privateKey, backupInfo.version);
-        return this.restoreKeyBackup(opts);
-    }
-
-    /**
      * Implementation of {@link CryptoApi#restoreKeyBackup}.
      */
     public async restoreKeyBackup(opts?: KeyBackupRestoreOpts): Promise<KeyBackupRestoreResult> {
@@ -2633,4 +2613,3 @@ function isRoomKeyBundleMessage(message: IToDeviceEvent): message is IToDeviceEv
 }
 
 type CryptoEvents = (typeof CryptoEvent)[keyof typeof CryptoEvent];
-type RustCryptoEvents = Exclude<CryptoEvents, CryptoEvent.LegacyCryptoStoreMigrationProgress>;
