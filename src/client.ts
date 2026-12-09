@@ -229,6 +229,8 @@ import {
     type CryptoCallbacks,
     CryptoEvent,
     type CryptoEventHandlerMap,
+    type X509SignFn,
+    type X509ValidityFn,
 } from "./crypto-api/index.ts";
 import {
     type SecretStorageKeyDescription,
@@ -2019,12 +2021,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             storageKey?: Uint8Array;
             storagePassword?: string;
             caCertsPem?: string;
-            x509Signer?: (item: Uint8Array) => Promise<{
-                signature_bytes: Uint8Array;
-                certificate_chain: string;
-                signature_scheme: "RsaPssSha512";
-            }>;
-            x509Validity?: () => number;
+            x509Signer?: X509SignFn;
+            x509Validity?: X509ValidityFn;
         } = {},
     ): Promise<void> {
         if (this.cryptoBackend) {

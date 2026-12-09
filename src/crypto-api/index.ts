@@ -31,6 +31,7 @@ import {
 import { type ISignatures } from "../@types/signed.ts";
 import { type MatrixEvent } from "../models/event.ts";
 import type { SecretsBundleJson } from "../@types/secrets-bundle.ts";
+import type { X509SignerResult } from "@matrix-org/matrix-sdk-crypto-wasm";
 
 /**
  * `matrix-js-sdk/lib/crypto-api`: End-to-end encryption support.
@@ -1401,6 +1402,45 @@ export class DecryptionKeyDoesNotMatchError extends Error {
         this.name = "DecryptionKeyDoesNotMatchError";
     }
 }
+
+/**
+ * The type of the user-provided JavaScript signer function for signing items
+ * via X.509.
+ *
+ * The function is called with two arguments:
+ *
+ *  * a `Uint8Array` containing the raw data to be signed (typically an object
+ *    serialised with canonical JSON).
+ *  * an {@link X509SignFnOptions} instance.
+ */
+export type X509SignFn = (message: Uint8Array, options: X509SignFnOptions) => Promise<X509SignerResult>;
+
+/**
+ * A set of utility functions that are passed into the {@link X509SignFn}.
+ */
+export type X509SignFnOptions = {
+    /**
+     * Parse the given X.509 certificate, and determine if it matches the
+     * given User ID.
+     *
+     * @param userId - The user ID to be matched against the certificate.
+     * @param certificatePem - PEM-formatted X.509 certificate.
+     *
+     * @returns `true` if the certificate matches `userId`. `false` if the certificate cannot be parsed, or if
+     * the certificate is not for the given user.
+     */
+    certMatchesUserId(userId: string, certificatePem: string): boolean;
+};
+
+/**
+ * The type of the user-provided JavaScript validity function that should
+ * return the certificate's validity period in milliseconds since the Unix
+ * epoch.
+ *
+ * The returned value must be a number representing the certificate's "not after"
+ * time, in milliseconds since the Unix epoch.
+ */
+export type X509ValidityFn = () => number;
 
 export * from "./verification.ts";
 export type * from "./keybackup.ts";
