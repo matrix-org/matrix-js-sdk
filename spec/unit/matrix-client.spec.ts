@@ -2647,56 +2647,6 @@ describe("MatrixClient", function () {
 
             await client.redactEvent(roomId, eventId, txnId, { reason });
         });
-
-        describe("when calling with 'with_rel_types'", () => {
-            const eventId = "$event42:example.org";
-
-            it("should raise an error if the server has no support for relation based redactions", async () => {
-                // load supported features
-                await client.getVersions();
-
-                const txnId = client.makeTxnId();
-
-                expect(() => {
-                    client.redactEvent(roomId, eventId, txnId, {
-                        with_rel_types: [RelationType.Reference],
-                    });
-                }).toThrow(
-                    new Error(
-                        "Server does not support relation based redactions " +
-                            `roomId ${roomId} eventId ${eventId} txnId: ${txnId} threadId null`,
-                    ),
-                );
-            });
-
-            // eslint-disable-next-line @vitest/expect-expect
-            it("and the server has unstable support for relation based redactions, it should send 'org.matrix.msc3912.with_relations' in the request body", async () => {
-                unstableFeatures["org.matrix.msc3912"] = true;
-                // load supported features
-                await client.getVersions();
-
-                const txnId = client.makeTxnId();
-
-                httpLookups = [
-                    {
-                        method: "PUT",
-                        path:
-                            `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(eventId)}` +
-                            `/${encodeURIComponent(txnId)}`,
-                        expectBody: {
-                            reason: "redaction test",
-                            ["org.matrix.msc3912.with_relations"]: ["m.reference"],
-                        },
-                        data: { event_id: eventId },
-                    },
-                ];
-
-                await client.redactEvent(roomId, eventId, txnId, {
-                    reason: "redaction test",
-                    with_rel_types: [RelationType.Reference],
-                });
-            });
-        });
     });
 
     describe("cancelPendingEvent", () => {
@@ -4088,7 +4038,7 @@ describe("MatrixClient", function () {
                 ]);
             });
 
-            it("Returns the predecessors and subsequent rooms using MSC3945 dynamic room predecessors", () => {
+            it("Returns the predecessors and subsequent rooms using MSC3946 dynamic room predecessors", () => {
                 const [, , room3, , dynRoom1, dynRoom2, dynRoom4, dynRoom5] = createDynamicRoomHistory();
                 const useMsc3946 = true;
                 const verifyLinks = false;

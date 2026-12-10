@@ -83,7 +83,7 @@ const DEFAULT_OVERRIDE_RULES: Record<string, IPushRule> = {
         ],
     },
     ".m.rule.reaction": {
-        // For homeservers which don't support MSC2153 yet
+        // For homeservers which don't support MSC2677 yet
         rule_id: ".m.rule.reaction",
         default: true,
         enabled: true,
