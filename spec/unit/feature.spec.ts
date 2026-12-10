@@ -19,12 +19,21 @@ import { buildFeatureSupportMap, Feature, ServerSupport } from "../../src/featur
 describe("Feature detection", () => {
     it("checks the matrix version", async () => {
         const support = await buildFeatureSupportMap({
-            versions: ["v1.3"],
+            versions: ["v1.4"],
             unstable_features: {},
         });
 
         expect(support.get(Feature.Thread)).toBe(ServerSupport.Stable);
-        expect(support.get(Feature.ThreadUnreadNotifications)).toBe(ServerSupport.Unsupported);
+        expect(support.get(Feature.RelationsRecursion)).toBe(ServerSupport.Unsupported);
+    });
+
+    it("detects login token requests from the matrix version which added them", async () => {
+        const support = await buildFeatureSupportMap({
+            versions: ["v1.7"],
+            unstable_features: {},
+        });
+
+        expect(support.get(Feature.LoginTokenRequest)).toBe(ServerSupport.Stable);
     });
 
     it("checks the matrix msc number", async () => {
