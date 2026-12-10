@@ -55,7 +55,7 @@ describe("parseCallNotificationContent", () => {
     const roomId = "!room:example.org";
     const sender = "@alice:example.org";
     const userId = "@bob:example.org";
-    const slotId = "m.call#ROOM";
+    const slotId = "m.call#room";
     const lifetime = 90_000;
 
     let now: number;
@@ -276,7 +276,7 @@ describe("parseCallNotificationContent", () => {
 
         it("resolves the slot from the referenced membership state event", async () => {
             const membership = addMembershipState(legacyMembershipContent);
-            expect((await parse(notificationReferencing(membership.getId()))).slot_id).toBe("m.call#ROOM");
+            expect((await parse(notificationReferencing(membership.getId()))).slot_id).toBe("m.call#room");
         });
 
         it("prefers an explicit slot_id over the referenced membership", async () => {
@@ -523,7 +523,7 @@ describe("parseCallNotificationContent", () => {
 
         describe("legacy member state events", () => {
             // Sessions without sticky events keep membership in `m.call.member` state instead, so those
-            // events have to be consulted too. An empty `call_id` maps to the "ROOM" slot.
+            // events have to be consulted too. An empty `call_id` maps to the room-wide call.
             const legacyJoinedContent = {
                 application: "m.call",
                 call_id: "",

@@ -34,3 +34,4 @@ export {
     RTC_SLOT_ENCRYPTION_PER_MEMBER,
 } from "./types.ts";
 export { MembershipManagerEvent } from "./IMembershipManager.ts";
+export { ROOM_WIDE_CALL_SLOT, isRoomWideCallSlot, toStableSlotId, toUnstableSlotId } from "./utils.ts";

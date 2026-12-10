@@ -4503,13 +4503,53 @@ describe("MatrixClient", function () {
     });
 
     describe("MSC4195 LiveKit endpoints", () => {
+        const STABLE = [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"] as const;
+        const UNSTABLE = [{}, "/_matrix/client/unstable/io.element.msc4195"] as const;
+        const SLOT_SPELLINGS = [
+            // [endpoint, slot ID passed, slot ID sent]
+            [...STABLE, "m.call#room", "m.call#room"],
+            [...STABLE, "m.call#ROOM", "m.call#room"],
+            [...UNSTABLE, "m.call#room", "m.call#ROOM"],
+            [...UNSTABLE, "m.call#ROOM", "m.call#ROOM"],
+            [...STABLE, "m.call#Room", "m.call#Room"],
+            [...UNSTABLE, "m.call#Room", "m.call#Room"],
+            [...STABLE, "m.other#ROOM", "m.other#ROOM"],
+            [...UNSTABLE, "m.other#room", "m.other#room"],
+            [...STABLE, "org.example#some-slot", "org.example#some-slot"],
+            [...UNSTABLE, "org.example#some-slot", "org.example#some-slot"],
+        ] as const;
+
         describe.each([["getLivekitToken" as const], ["_unstable_getLivekitToken" as const]])("%s", (method) => {
             const body = {
                 url: "wss://livekit.example.com",
                 room_id: "!room:example.com",
-                slot_id: "m.call#ROOM",
+                slot_id: "org.example#some-slot",
                 member_id: "xyzABCDEF10123",
             } satisfies LivekitGetTokenRequest;
+
+            it.each(SLOT_SPELLINGS)(
+                "with /versions advertising %j (%s), sends the slot ID %s as %s",
+                async (features, prefix, passed, sent) => {
+                    unstableFeatures = features;
+                    httpLookups = [
+                        {
+                            method: "POST",
+                            path: "/rtc/livekit/get_token",
+                            prefix,
+                            expectBody: { ...body, slot_id: sent },
+                            data: { jwt: "thejwt" } satisfies LivekitGetTokenResponse,
+                        },
+                    ];
+                    const featureLookup = vi.spyOn(client, "doesServerSupportUnstableFeature");
+                    const request = { ...body, slot_id: passed };
+                    expect(await client[method](request)).toEqual({ jwt: "thejwt" });
+                    expect(httpLookups.length).toEqual(0);
+                    // The caller's object is left alone...
+                    expect(request.slot_id).toBe(passed);
+                    // ...and the path and the spelling come from one lookup, so that they can't disagree.
+                    expect(featureLookup).toHaveBeenCalledTimes(1);
+                },
+            );
 
             it.each([
                 [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
@@ -4578,10 +4618,32 @@ describe("MatrixClient", function () {
                 const body = {
                     url: "wss://livekit.example.com",
                     room_id: "!room:example.com",
-                    slot_id: "m.call#ROOM",
+                    slot_id: "org.example#some-slot",
                     member_id: "xyzABCDEF10123",
                     delay_id: "1234567890",
                 } satisfies LivekitDelegateDelayedLeaveRequest;
+
+                it.each(SLOT_SPELLINGS)(
+                    "with /versions advertising %j (%s), sends the slot ID %s as %s",
+                    async (features, prefix, passed, sent) => {
+                        unstableFeatures = features;
+                        httpLookups = [
+                            {
+                                method: "POST",
+                                path: "/rtc/livekit/delegate_delayed_leave",
+                                prefix,
+                                expectBody: { ...body, slot_id: sent },
+                                data: {},
+                            },
+                        ];
+                        const featureLookup = vi.spyOn(client, "doesServerSupportUnstableFeature");
+                        const request = { ...body, slot_id: passed };
+                        expect(await client[method](request)).toEqual({});
+                        expect(httpLookups.length).toEqual(0);
+                        expect(request.slot_id).toBe(passed);
+                        expect(featureLookup).toHaveBeenCalledTimes(1);
+                    },
+                );
 
                 it.each([
                     [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],

@@ -70,7 +70,7 @@ export const rtcMembershipTemplate: RtcMembershipData & { user_id: string } = {
         device_id: "AAAAAAA",
         membership: "join",
     },
-    slot_id: "m.call#ROOM",
+    slot_id: "m.call#room",
     transports: {
         published: [
             {

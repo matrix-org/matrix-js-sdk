@@ -172,11 +172,10 @@ describe("CallMembership", () => {
                     call_id: "customCallId",
                 });
 
-                // for membership (application = m.call and call_id = "") we expect "" -> ROOM
-                // for legacy events we expect the room to be added automagically
+                // for membership (application = m.call and call_id = "") we expect the room-wide call
                 // See INFO_SLOT_ID_LEGACY_CASE comments
-                expect(membership.slotId).toBe("m.call#ROOM");
-                expect(membership.slotDescription).toStrictEqual({ id: "ROOM", application: "m.call" });
+                expect(membership.slotId).toBe("m.call#room");
+                expect(membership.slotDescription).toStrictEqual({ id: "room", application: "m.call" });
 
                 expect(nonCallMembership.slotId).toBe("m.not.a.call#");
                 expect(nonCallMembership.slotDescription).toStrictEqual({ id: "", application: "m.not.a.call" });
@@ -186,6 +185,15 @@ describe("CallMembership", () => {
                     id: "customCallId",
                     application: "m.call",
                 });
+            });
+            it("reads a literal call_id as the slot of that name, compared exactly", () => {
+                const lowerCase = createCallMembership(makeMockEvent(), { ...membershipTemplate, call_id: "room" });
+                expect(lowerCase.slotId).toBe("m.call#room");
+                expect(lowerCase.slotDescription).toStrictEqual({ id: "room", application: "m.call" });
+
+                const upperCase = createCallMembership(makeMockEvent(), { ...membershipTemplate, call_id: "ROOM" });
+                expect(upperCase.slotId).toBe("m.call#ROOM");
+                expect(upperCase.slotDescription).toStrictEqual({ id: "ROOM", application: "m.call" });
             });
             it("returns correct deviceId", () => {
                 expect(membership.deviceId).toBe("AAAAAAA");

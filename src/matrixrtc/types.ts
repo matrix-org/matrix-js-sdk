@@ -649,7 +649,7 @@ export interface SlotDescription {
      */
     application: string;
     /**
-     * The application-specific slot ID. e.g. "ROOM".
+     * The application-specific slot ID. e.g. "room".
      */
     id: string;
 }

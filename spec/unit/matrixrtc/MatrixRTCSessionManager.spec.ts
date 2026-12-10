@@ -374,7 +374,7 @@ describe.each([{ eventKind: "sticky" }, { eventKind: "memberState" }])(
 );
 
 describe("MatrixRTCSessionManager slots", () => {
-    const defaultSlotDescription = { application: "m.call", id: "ROOM" };
+    const defaultSlotDescription = { application: "m.call", id: "room" };
     const openSlotContent: RtcSlotEventContent = { status: "open", application: { type: "m.call" } };
     const closedSlotContent: RtcSlotEventContent = { status: "closed" };
 

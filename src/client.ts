@@ -239,6 +239,7 @@ import {
 } from "./secret-storage.ts";
 import { type RegisterRequest, type RegisterResponse } from "./@types/registration.ts";
 import { MatrixRTCSessionManager } from "./matrixrtc/MatrixRTCSessionManager.ts";
+import { toStableSlotId, toUnstableSlotId } from "./matrixrtc/utils.ts";
 import { getRelationsThreadFilter } from "./thread-utils.ts";
 import { KnownMembership, type Membership } from "./@types/membership.ts";
 import { type RoomMessageEventContent, type StickerEventContent } from "./@types/events.ts";
@@ -6562,16 +6563,18 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
      * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
      */
     public async getLivekitToken(body: LivekitGetTokenRequest): Promise<LivekitGetTokenResponse> {
-        // There is no unstable /versions flag so we always attempt to hit the unstable endpoint when falling back.
-        const prefix = (await this.doesServerSupportUnstableFeature("org.matrix.msc4195.stable"))
-            ? ClientPrefix.V1
-            : `${ClientPrefix.Unstable}/io.element.msc4195`;
+        const isStable = await this.doesServerSupportUnstableFeature("org.matrix.msc4195.stable");
         return await this.http.authedRequest<LivekitGetTokenResponse>(
             Method.Post,
             "/rtc/livekit/get_token",
             undefined,
-            body,
-            { prefix },
+            // The stable endpoint shipped in lk-jwt-service 0.10.0 which is the first release that
+            // coalesces the stable and the unstable slot ID into the same room on the SFU. To avoid
+            // split-braining the call, make sure to use the stable slot ID only on the stable endpoint
+            // and the unstable slot ID otherwise.
+            { ...body, slot_id: isStable ? toStableSlotId(body.slot_id) : toUnstableSlotId(body.slot_id) },
+            // There is no unstable /versions flag, so we always attempt to hit the unstable endpoint when falling back.
+            { prefix: isStable ? ClientPrefix.V1 : `${ClientPrefix.Unstable}/io.element.msc4195` },
         );
     }
 
@@ -6607,16 +6610,18 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
      * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
      */
     public async delegateDelayedLeave(body: LivekitDelegateDelayedLeaveRequest): Promise<EmptyObject> {
-        // There is no unstable /versions flag so we always attempt to hit the unstable endpoint when falling back.
-        const prefix = (await this.doesServerSupportUnstableFeature("org.matrix.msc4195.stable"))
-            ? ClientPrefix.V1
-            : `${ClientPrefix.Unstable}/io.element.msc4195`;
+        const isStable = await this.doesServerSupportUnstableFeature("org.matrix.msc4195.stable");
         return await this.http.authedRequest<EmptyObject>(
             Method.Post,
             "/rtc/livekit/delegate_delayed_leave",
             undefined,
-            body,
-            { prefix },
+            // The stable endpoint shipped in lk-jwt-service 0.10.0 which is the first release that
+            // coalesces the stable and the unstable slot ID into the same room on the SFU. To avoid
+            // split-braining the call, make sure to use the stable slot ID only on the stable endpoint
+            // and the unstable slot ID otherwise.
+            { ...body, slot_id: isStable ? toStableSlotId(body.slot_id) : toUnstableSlotId(body.slot_id) },
+            // There is no unstable /versions flag, so we always attempt to hit the unstable endpoint when falling back.
+            { prefix: isStable ? ClientPrefix.V1 : `${ClientPrefix.Unstable}/io.element.msc4195` },
         );
     }
 
