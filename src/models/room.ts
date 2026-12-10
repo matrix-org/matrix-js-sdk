@@ -534,16 +534,22 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
 
         if (this.opts.pendingEventOrdering === PendingEventOrdering.Detached) {
             this.pendingEventList = [];
-            this.client.store.getPendingEvents(this.roomId).then((events) => {
+            this.client.store.getPendingEvents(this.roomId).then(async (events) => {
                 const mapper = this.client.getEventMapper({
                     decrypt: false,
                 });
-                events.forEach(async (serializedEvent: Partial<IEvent>) => {
-                    const event = mapper(serializedEvent);
-                    await client.decryptEventIfNeeded(event);
+                const restoredEvents = await Promise.all(
+                    events.map(async (serializedEvent: Partial<IEvent>) => {
+                        const event = mapper(serializedEvent);
+                        await client.decryptEventIfNeeded(event);
+                        return event;
+                    }),
+                );
+                // Add them in their original order, which decrypting them may not finish in, so they are resent in it
+                for (const event of restoredEvents) {
                     event.setStatus(EventStatus.NOT_SENT);
                     this.addPendingEvent(event, event.getTxnId()!);
-                });
+                }
             });
         }
 
@@ -2894,33 +2900,27 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
     }
 
     /**
-     * Persists all pending events to local storage
+     * Persists all pending events to the client's store, so that they can be restored after a reload.
      *
-     * If the current room is encrypted only encrypted events will be persisted
-     * all messages that are not yet encrypted will be discarded
+     * Every pending event is persisted, in encrypted rooms too, whether or not it has been encrypted for the room yet.
+     * Those already encrypted are persisted in their decrypted form, as they are encrypted again when resent.
      *
-     * This is because the flow of EVENT_STATUS transition is
-     * `queued => sending => encrypting => sending => sent`
-     *
-     * Steps 3 and 4 are skipped for unencrypted room.
-     * It is better to discard an unencrypted message rather than persisting
-     * it locally for everyone to read
+     * This means events in encrypted rooms may be persisted in plaintext: protecting them at rest is up to the store,
+     * e.g. `IndexedDBStore` encrypts them if given a `pendingEventsKey`.
      */
     private savePendingEvents(): void {
         if (this.pendingEventList) {
-            const pendingEvents = this.pendingEventList
-                .map((event) => {
-                    return {
-                        ...event.event,
-                        txn_id: event.getTxnId(),
-                    };
-                })
-                .filter((event) => {
-                    // Filter out the unencrypted messages if the room is encrypted
-                    const isEventEncrypted = event.type === EventType.RoomMessageEncrypted;
-                    const isRoomEncrypted = this.hasEncryptionStateEvent();
-                    return isEventEncrypted || !isRoomEncrypted;
-                });
+            const pendingEvents = this.pendingEventList.map((event) => {
+                // Store events as they were before they were encrypted for the room, if they were. They are encrypted
+                // again if resent, and when restored need no decrypting, which fails for events with a local id.
+                // Protecting them at rest is up to the store.
+                const clearContent = event.getClearContent();
+                return {
+                    ...event.event,
+                    ...(clearContent ? { type: event.getType(), content: clearContent } : {}),
+                    txn_id: event.getTxnId(),
+                };
+            });
 
             this.client.store.setPendingEvents(this.roomId, pendingEvents);
         }
