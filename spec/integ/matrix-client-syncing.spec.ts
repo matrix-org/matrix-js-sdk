@@ -38,6 +38,7 @@ import {
     RelationType,
     EventType,
     MatrixEventEvent,
+    EXTENDED_PROFILE_CACHE_TTL_MS,
 } from "../../src";
 import { ReceiptType } from "../../src/@types/read_receipts";
 import { UNREAD_THREAD_NOTIFICATIONS } from "../../src/@types/sync";
@@ -2679,6 +2680,10 @@ describe("MatrixClient syncing", () => {
             vi.spyOn(client!, "doesServerSupportExtendedProfiles").mockResolvedValue(true);
         });
 
+        afterEach(() => {
+            vi.restoreAllMocks();
+        });
+
         it("should consume user profile updates from the sync response", async () => {
             const fn = vi.fn();
             client!.on(ClientEvent.UserProfileUpdate, fn);
@@ -2724,6 +2729,58 @@ describe("MatrixClient syncing", () => {
             });
 
             client!.off(ClientEvent.UserProfileUpdate, fn);
+        });
+
+        it("should not expire synced profile fields after TTL while non-synced fetched fields do expire", async () => {
+            let currentTime = 1_000_000;
+            vi.spyOn(Date, "now").mockImplementation(() => currentTime);
+
+            httpBackend!.expectedRequests = [];
+            httpBackend!.when("GET", "/versions").respond(200, {});
+            httpBackend!.when("GET", "/pushrules").respond(200, {});
+            httpBackend!.when("POST", "/filter").respond(200, { filter_id: "a filter id" });
+            httpBackend!.when("GET", "/sync").respond(200, {
+                next_batch: "batch_token",
+                rooms: {},
+                presence: {},
+                users: {
+                    ["@alice:localhost"]: {
+                        profile_updates: {
+                            ["m.status"]: TEST_STATUS_UPDATE,
+                        },
+                    },
+                },
+            });
+
+            await Promise.all([
+                client!.startClient({ unstableMSC4429SyncUserProfileFields: ["m.status"] }),
+                httpBackend!.flushAllExpected(),
+            ]);
+
+            // Fetch a non-synced property explicitly
+            const customPath = `/profile/${encodeURIComponent("@alice:localhost")}/m.custom`;
+            httpBackend!.when("GET", customPath).respond(200, { "m.custom": "initial_custom" });
+            const [fetchedCustom] = await Promise.all([
+                client!.getExtendedProfileProperty("@alice:localhost", "m.custom"),
+                httpBackend!.flush(customPath, 1),
+            ]);
+            expect(fetchedCustom).toEqual("initial_custom");
+
+            // Advance well past TTL
+            currentTime += EXTENDED_PROFILE_CACHE_TTL_MS * 10;
+
+            // Synced field still returns from cache without any HTTP request
+            expect(await client!.getExtendedProfileProperty("@alice:localhost", "m.status")).toEqual(
+                TEST_STATUS_UPDATE,
+            );
+
+            // Non-synced fetched field is expired and refetches from the server
+            httpBackend!.when("GET", customPath).respond(200, { "m.custom": "refreshed_custom" });
+            const [refreshedCustom] = await Promise.all([
+                client!.getExtendedProfileProperty("@alice:localhost", "m.custom"),
+                httpBackend!.flush(customPath, 1),
+            ]);
+            expect(refreshedCustom).toEqual("refreshed_custom");
         });
     });
 
@@ -2920,5 +2977,92 @@ describe("MatrixClient syncing (IndexedDB version)", () => {
         idbHttpBackend.verifyNoOutstandingExpectation();
         idbClient.stopClient();
         await idbHttpBackend.stop();
+    });
+
+    it("persists extended profile timestamps and sync source across IndexedDB client restarts", async () => {
+        let currentTime = 1_000_000;
+        vi.spyOn(Date, "now").mockImplementation(() => currentTime);
+        const dbName = `profile-restart-${Math.random()}`;
+        const bioPath = `/profile/${encodeURIComponent("@bob:example.org")}/m.bio`;
+        const statusPath = `/profile/${encodeURIComponent("@alice:localhost")}/m.status`;
+
+        const withSession = async (
+            syncResponse: object,
+            syncProfileFields: string[] | undefined,
+            fn: (client: MatrixClient, http: HttpBackend) => Promise<void>,
+        ) => {
+            const session = new TestClient(selfUserId, "DEVICE", selfAccessToken, undefined, {
+                store: new IndexedDBStore({ indexedDB: globalThis.indexedDB, dbName }),
+            });
+            await session.client.store.startup();
+            session.httpBackend.when("GET", "/versions").respond(200, { versions: ["v1.16"] });
+            session.httpBackend.when("GET", "/pushrules/").respond(200, {});
+            session.httpBackend.when("POST", "/filter").respond(200, { filter_id: "fid" });
+            session.httpBackend.when("GET", "/sync").respond(200, syncResponse);
+            try {
+                await Promise.all([
+                    session.client.startClient(
+                        syncProfileFields ? { unstableMSC4429SyncUserProfileFields: syncProfileFields } : undefined,
+                    ),
+                    session.httpBackend.flushAllExpected(),
+                ]);
+                await fn(session.client, session.httpBackend);
+                session.httpBackend.verifyNoOutstandingExpectation();
+            } finally {
+                session.client.stopClient();
+                await session.client.store.destroy();
+                await session.httpBackend.stop();
+            }
+        };
+
+        try {
+            // Session 1: receive synced m.status and fetch m.bio explicitly
+            await withSession(
+                {
+                    ...syncData,
+                    users: { ["@alice:localhost"]: { profile_updates: { ["m.status"]: { text: "Syncing" } } } },
+                },
+                ["m.status"],
+                async (c, http) => {
+                    http.when("GET", bioPath).respond(200, { "m.bio": "initial_bio" });
+                    const [bio] = await Promise.all([
+                        c.getExtendedProfileProperty("@bob:example.org", "m.bio"),
+                        http.flush(bioPath, 1),
+                    ]);
+                    expect(bio).toEqual("initial_bio");
+                },
+            );
+
+            // Session 2 (+1m, within TTL): both cached m.bio and synced m.status avoid HTTP requests
+            currentTime += 60 * 1000;
+            await withSession(syncData, ["m.status"], async (c) => {
+                expect(await c.getExtendedProfileProperty("@bob:example.org", "m.bio")).toEqual("initial_bio");
+                expect(await c.getExtendedProfileProperty("@alice:localhost", "m.status")).toEqual({ text: "Syncing" });
+            });
+
+            // Session 3 (+10m, past TTL, sync enabled): m.bio expires immediately on startup; m.status stays valid
+            currentTime += EXTENDED_PROFILE_CACHE_TTL_MS * 2;
+            await withSession(syncData, ["m.status"], async (c, http) => {
+                expect(await c.getExtendedProfileProperty("@alice:localhost", "m.status")).toEqual({ text: "Syncing" });
+                http.when("GET", bioPath).respond(200, { "m.bio": "updated_bio" });
+                const [bio] = await Promise.all([
+                    c.getExtendedProfileProperty("@bob:example.org", "m.bio"),
+                    http.flush(bioPath, 1),
+                ]);
+                expect(bio).toEqual("updated_bio");
+            });
+
+            // Session 4 (sync disabled): previously synced m.status expires past TTL
+            await withSession(syncData, undefined, async (c, http) => {
+                http.when("GET", statusPath).respond(200, { "m.status": { text: "Fetched" } });
+                const [status] = await Promise.all([
+                    c.getExtendedProfileProperty("@alice:localhost", "m.status"),
+                    http.flush(statusPath, 1),
+                ]);
+                expect(status).toEqual({ text: "Fetched" });
+            });
+        } finally {
+            vi.restoreAllMocks();
+        }
     });
 });

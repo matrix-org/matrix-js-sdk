@@ -123,8 +123,14 @@ export class IndexedDBStoreWorker {
             case "getUserProfile":
                 prom = this.backend?.getUserProfile(msg.args[0]);
                 break;
+            case "getUserProfileWithMetadata":
+                prom = this.backend?.getUserProfileWithMetadata(msg.args[0]);
+                break;
             case "storeUserProfiles":
-                prom = this.backend?.storeUserProfiles(msg.args[0]);
+                prom =
+                    msg.args[1] !== undefined
+                        ? this.backend?.storeUserProfiles(msg.args[0], msg.args[1])
+                        : this.backend?.storeUserProfiles(msg.args[0]);
                 break;
             case "removeUserProfiles":
                 prom = this.backend?.removeUserProfiles(msg.args[0]);
