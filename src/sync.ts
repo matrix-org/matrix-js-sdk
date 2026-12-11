@@ -774,6 +774,9 @@ export class SyncApi {
                 initialFilter.setTimelineLimit(this.opts.initialSyncLimit!);
                 // Use an inline filter, no point uploading it for a single usage
                 firstSyncFilter = JSON.stringify(initialFilter.getDefinition());
+                // An initial sync doesn't tell us about changed devices, so we
+                // need to reset the device tracking.
+                await this.syncOpts.cryptoCallbacks?.markAllTrackedUsersAsDirty();
             }
 
             // Send this first sync request here so we can then wait for the saved

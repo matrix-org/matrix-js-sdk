@@ -103,12 +103,17 @@ describe("to-device-messages", () => {
     describe("encryptToDeviceMessages", () => {
         it("returns empty batch for device that is not known", async () => {
             await aliceClient.startClient();
+            e2eKeyResponder.addDeviceKeys(testData.BOB_SIGNED_TEST_DEVICE_DATA);
+            fetchMock.post("express:/_matrix/client/v3/keys/claim", () => ({
+                one_time_keys: {},
+            }));
+            await syncPromise(aliceClient);
 
             const toDeviceBatch = await aliceClient
                 .getCrypto()
                 ?.encryptToDeviceMessages(
                     "m.test.event",
-                    [{ userId: testData.BOB_TEST_USER_ID, deviceId: testData.BOB_TEST_DEVICE_ID }],
+                    [{ userId: testData.BOB_TEST_USER_ID, deviceId: testData.BOB_TEST_DEVICE_ID + "1" }],
                     {
                         some: "content",
                     },
