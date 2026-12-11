@@ -26,6 +26,7 @@ import {
     ClientEvent,
     type IClientWellKnown,
     type IMatrixClientCreateOpts,
+    type IServerVersions,
     type ITurnServerResponse,
     MatrixClient,
     type Store,
@@ -2646,56 +2647,6 @@ describe("MatrixClient", function () {
 
             await client.redactEvent(roomId, eventId, txnId, { reason });
         });
-
-        describe("when calling with 'with_rel_types'", () => {
-            const eventId = "$event42:example.org";
-
-            it("should raise an error if the server has no support for relation based redactions", async () => {
-                // load supported features
-                await client.getVersions();
-
-                const txnId = client.makeTxnId();
-
-                expect(() => {
-                    client.redactEvent(roomId, eventId, txnId, {
-                        with_rel_types: [RelationType.Reference],
-                    });
-                }).toThrow(
-                    new Error(
-                        "Server does not support relation based redactions " +
-                            `roomId ${roomId} eventId ${eventId} txnId: ${txnId} threadId null`,
-                    ),
-                );
-            });
-
-            // eslint-disable-next-line @vitest/expect-expect
-            it("and the server has unstable support for relation based redactions, it should send 'org.matrix.msc3912.with_relations' in the request body", async () => {
-                unstableFeatures["org.matrix.msc3912"] = true;
-                // load supported features
-                await client.getVersions();
-
-                const txnId = client.makeTxnId();
-
-                httpLookups = [
-                    {
-                        method: "PUT",
-                        path:
-                            `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(eventId)}` +
-                            `/${encodeURIComponent(txnId)}`,
-                        expectBody: {
-                            reason: "redaction test",
-                            ["org.matrix.msc3912.with_relations"]: ["m.reference"],
-                        },
-                        data: { event_id: eventId },
-                    },
-                ];
-
-                await client.redactEvent(roomId, eventId, txnId, {
-                    reason: "redaction test",
-                    with_rel_types: [RelationType.Reference],
-                });
-            });
-        });
     });
 
     describe("cancelPendingEvent", () => {
@@ -2706,6 +2657,7 @@ describe("MatrixClient", function () {
             getMyMembership: () => KnownMembership.Join,
             updatePendingEvent: (event: MatrixEvent, status: EventStatus) => event.setStatus(status),
             hasEncryptionStateEvent: vi.fn().mockReturnValue(true),
+            getPendingAssociations: () => [],
         } as unknown as Room;
 
         let mockCrypto: Mocked<CryptoBackend>;
@@ -4086,7 +4038,7 @@ describe("MatrixClient", function () {
                 ]);
             });
 
-            it("Returns the predecessors and subsequent rooms using MSC3945 dynamic room predecessors", () => {
+            it("Returns the predecessors and subsequent rooms using MSC3946 dynamic room predecessors", () => {
                 const [, , room3, , dynRoom1, dynRoom2, dynRoom4, dynRoom5] = createDynamicRoomHistory();
                 const useMsc3946 = true;
                 const verifyLinks = false;
@@ -4431,7 +4383,7 @@ describe("MatrixClient", function () {
         });
     });
 
-    describe.each([["getRTCTransports" as const], ["_unstable_getRTCTransports" as const]])("%s", (method) => {
+    describe("getRTCTransports", () => {
         it.each([
             ["org.matrix.msc4143", "/_matrix/client/unstable/org.matrix.msc4143", "rtc_transports"],
             ["org.matrix.msc4143.stable", "/_matrix/client/v1", "transports"],
@@ -4445,7 +4397,7 @@ describe("MatrixClient", function () {
                     prefix,
                 },
             ];
-            expect(await client[method]()).toEqual([
+            expect(await client.getRTCTransports()).toEqual([
                 {
                     type: "livekit",
                     extra_field: "foobar",
@@ -4704,6 +4656,30 @@ describe("MatrixClient", function () {
             expect(await client.getUrlPreview("https://example.org", 60000)).toEqual({
                 "og:title": "Test",
             });
+        });
+    });
+
+    describe("getVersions", () => {
+        it("resolves to the fetched versions even if setAccessToken is called while the request is in flight", async () => {
+            const baseUrl = "https://versions-test.example.org";
+            const firstVersions: IServerVersions = { versions: ["v1.11"], unstable_features: {} };
+            const secondVersions: IServerVersions = { versions: ["v1.12"], unstable_features: {} };
+            const firstRequest = Promise.withResolvers<IServerVersions>();
+
+            fetchMock
+                .getOnce(`${baseUrl}/_matrix/client/versions`, () => firstRequest.promise)
+                .getOnce(`${baseUrl}/_matrix/client/versions`, secondVersions);
+
+            const testClient = createClient({ baseUrl, accessToken: "old-access-token" });
+            const inFlight = testClient.getVersions();
+            await flushPromises();
+
+            testClient.setAccessToken("new-access-token");
+            firstRequest.resolve(firstVersions);
+
+            await expect(inFlight).resolves.toEqual(firstVersions);
+            await expect(testClient.getVersions()).resolves.toEqual(secondVersions);
+            expect(fetchMock.callHistory.calls(`${baseUrl}/_matrix/client/versions`)).toHaveLength(2);
         });
     });
 });

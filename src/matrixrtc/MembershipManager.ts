@@ -403,7 +403,7 @@ export class MembershipManager
      */
     public constructor(
         private readonly joinConfig: (SessionConfig & MembershipConfig) | undefined,
-        protected readonly room: Pick<Room, "roomId" | "getVersion">,
+        protected readonly room: Pick<Room, "roomId">,
         protected readonly client: MembershipManagerClient,
         public readonly slotDescription: SlotDescription,
         parentLogger?: Logger,
@@ -527,8 +527,10 @@ export class MembershipManager
             }
             case MembershipActionType.RestartDelayedEvent: {
                 if (!this.state.delayId) {
-                    // Delay id got reset. This action was used to check if the hs canceled the delayed event when the join state got sent.
-                    return createInsertActionUpdate(MembershipActionType.SendDelayedEvent);
+                    // We joined without a delayed event because the server refused it, so there is nothing to check.
+                    // Sending it again would fail the same way, but now with our membership in place, where that
+                    // failure is fatal. The action still runs right after the join, so the Connected status gets emitted.
+                    return {};
                 }
                 return this.restartDelayedEvent(this.state.delayId);
             }
@@ -1051,7 +1053,7 @@ export class MembershipManager
 
     // HELPERS
     /**
-     * this creates `${localUserId}_${localDeviceId}_${this.slotDescription.application}${this.slotDescription.id}`
+     * this creates `_${localUserId}_${localDeviceId}_${this.slotDescription.application}${this.slotDescription.id}`
      * which is not compatible with membershipID of session type member events. They have to be `${localUserId}:${localDeviceId}`
      */
     private makeMembershipStateKey(localUserId: string, localDeviceId: string): string {
@@ -1060,12 +1062,8 @@ export class MembershipManager
         const application = this.slotDescription.application;
         const needsEmptyStringRoomFix = application === "m.call" && this.slotDescription.id === "ROOM";
         const slotId = needsEmptyStringRoomFix ? "" : this.slotDescription.id;
-        const stateKey = `${localUserId}_${localDeviceId}_${application}${slotId}`;
-        if (/^org\.matrix\.msc(3757|3779)\b/.exec(this.room.getVersion())) {
-            return stateKey;
-        } else {
-            return `_${stateKey}`;
-        }
+        // Prefixed with _ as the auth rules reject state keys starting with @ unless they are exactly the sender's ID
+        return `_${localUserId}_${localDeviceId}_${application}${slotId}`;
     }
 
     /**
@@ -1435,7 +1433,7 @@ export class MembershipManager
 export class StickyEventMembershipManager extends MembershipManager {
     public constructor(
         joinConfig: (SessionConfig & MembershipConfig) | undefined,
-        room: Pick<Room, "getLiveTimeline" | "roomId" | "getVersion">,
+        room: Pick<Room, "getLiveTimeline" | "roomId">,
         private readonly clientWithSticky: MembershipManagerClient &
             Pick<MatrixClient, "_unstable_sendStickyEvent" | "_unstable_sendStickyDelayedEvent">,
         sessionDescription: SlotDescription,

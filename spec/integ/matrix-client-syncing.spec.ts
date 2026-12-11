@@ -2295,7 +2295,7 @@ describe("MatrixClient syncing", () => {
                                 "m.in_reply_to": {
                                     event_id: firstEventId,
                                 },
-                                "rel_type": "io.element.thread",
+                                "rel_type": "m.thread",
                             },
                         },
                     }) as IRoomEvent;
@@ -2314,7 +2314,7 @@ describe("MatrixClient syncing", () => {
                                 "m.in_reply_to": {
                                     event_id: firstEventId,
                                 },
-                                "rel_type": "io.element.thread",
+                                "rel_type": "m.thread",
                             },
                         },
                     }) as IRoomEvent;

@@ -30,6 +30,7 @@ import {
     type RoomNameEventContent,
     type RoomPinnedEventsEventContent,
     type RoomPolicyContent,
+    type UnstableRoomPolicyContent,
     type RoomPowerLevelsEventContent,
     type RoomServerAclEventContent,
     type RoomThirdPartyInviteEventContent,
@@ -203,7 +204,8 @@ export enum EventType {
     RTCDecline = "org.matrix.msc4310.rtc.decline",
 
     // Policy servers
-    RoomPolicy = "org.matrix.msc4284.policy",
+    RoomPolicy = "m.room.policy",
+    RoomPolicyUnstable = "org.matrix.msc4284.policy",
 
     // Retention
     RetentionPolicy = "m.room.retention",
@@ -285,15 +287,6 @@ export const UNSTABLE_MSC3089_BRANCH = new UnstableValue("m.branch", "org.matrix
  * including its eventual removal.
  */
 export const UNSTABLE_MSC2716_MARKER = new UnstableValue("m.room.marker", "org.matrix.msc2716.marker");
-
-/**
- * Name of the request property for relation based redactions.
- * {@link https://github.com/matrix-org/matrix-spec-proposals/pull/3912}
- */
-export const MSC3912_RELATION_BASED_REDACTIONS_PROP = new UnstableValue(
-    "with_rel_types",
-    "org.matrix.msc3912.with_relations",
-);
 
 /**
  * Functional members type for declaring a purpose of room members (e.g. helpful bots).
@@ -435,8 +428,9 @@ export interface StateEvents {
     [EventType.PolicyRuleRoom]: PolicyRuleEventContent | EmptyObject;
     [EventType.PolicyRuleServer]: PolicyRuleEventContent | EmptyObject;
 
-    // MSC4284: Policy servers
+    // Policy servers
     [EventType.RoomPolicy]: RoomPolicyContent | EmptyObject;
+    [EventType.RoomPolicyUnstable]: UnstableRoomPolicyContent | EmptyObject;
 
     // MSC3401
     [EventType.GroupCallPrefix]: IGroupCallRoomState;
