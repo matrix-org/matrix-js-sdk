@@ -31,6 +31,7 @@ import {
 import { type ISignatures } from "../@types/signed.ts";
 import { type MatrixEvent } from "../models/event.ts";
 import type { SecretsBundleJson } from "../@types/secrets-bundle.ts";
+import type { X509SignerResult } from "@matrix-org/matrix-sdk-crypto-wasm";
 
 /**
  * `matrix-js-sdk/lib/crypto-api`: End-to-end encryption support.
@@ -475,11 +476,16 @@ export interface CryptoApi {
 
     /**
      * Reset the encryption of the user by going through the following steps:
-     * - Remove the dehydrated device and stop the periodic creation of dehydrated devices.
-     * - Disable backing up room keys and delete any existing backups.
-     * - Remove the default secret storage key from the account data (ie: the recovery key).
-     * - Reset the cross-signing keys.
-     * - Create a new key backup.
+     *
+     * 1. Reset the cross-signing keys, which may require authentication.
+     * 2. Remove the dehydrated device and stop the periodic creation of dehydrated devices.
+     * 3. Disable backing up room keys and delete any existing backups.
+     * 4. Remove the default secret storage key from the account data (ie: the recovery key).
+     * 5. Create a new key backup.
+     *
+     * No changes are made to the crypto store until the cross-signing reset has been authorised.
+     * If the authentication fails or is abandoned, the existing identity, backup and secret
+     * storage, and dehydrated device are all left in place.
      *
      * Note that the dehydrated device will be removed, but will not be replaced
      * and it will not schedule creating new dehydrated devices.  To do this,
@@ -683,17 +689,6 @@ export interface CryptoApi {
      * @param opts
      */
     restoreKeyBackup(opts?: KeyBackupRestoreOpts): Promise<KeyBackupRestoreResult>;
-
-    /**
-     * Restores a key backup using a passphrase.
-     * The decoded key (derived from the passphrase) is stored locally by calling {@link CryptoApi#storeSessionBackupPrivateKey}.
-     *
-     * @param passphrase - The passphrase to use to restore the key backup.
-     * @param opts
-     *
-     * @deprecated Deriving a backup key from a passphrase is not part of the matrix spec. Instead, a random key is generated and stored/shared via 4S.
-     */
-    restoreKeyBackupWithPassphrase(passphrase: string, opts?: KeyBackupRestoreOpts): Promise<KeyBackupRestoreResult>;
 
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     //
@@ -1407,6 +1402,45 @@ export class DecryptionKeyDoesNotMatchError extends Error {
         this.name = "DecryptionKeyDoesNotMatchError";
     }
 }
+
+/**
+ * The type of the user-provided JavaScript signer function for signing items
+ * via X.509.
+ *
+ * The function is called with two arguments:
+ *
+ *  * a `Uint8Array` containing the raw data to be signed (typically an object
+ *    serialised with canonical JSON).
+ *  * an {@link X509SignFnOptions} instance.
+ */
+export type X509SignFn = (message: Uint8Array, options: X509SignFnOptions) => Promise<X509SignerResult>;
+
+/**
+ * A set of utility functions that are passed into the {@link X509SignFn}.
+ */
+export type X509SignFnOptions = {
+    /**
+     * Parse the given X.509 certificate, and determine if it matches the
+     * given User ID.
+     *
+     * @param userId - The user ID to be matched against the certificate.
+     * @param certificatePem - PEM-formatted X.509 certificate.
+     *
+     * @returns `true` if the certificate matches `userId`. `false` if the certificate cannot be parsed, or if
+     * the certificate is not for the given user.
+     */
+    certMatchesUserId(userId: string, certificatePem: string): boolean;
+};
+
+/**
+ * The type of the user-provided JavaScript validity function that should
+ * return the certificate's validity period in milliseconds since the Unix
+ * epoch.
+ *
+ * The returned value must be a number representing the certificate's "not after"
+ * time, in milliseconds since the Unix epoch.
+ */
+export type X509ValidityFn = () => number;
 
 export * from "./verification.ts";
 export type * from "./keybackup.ts";

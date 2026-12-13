@@ -143,7 +143,6 @@ export function makeMockRoom(
         getLiveTimeline: vi.fn().mockReturnValue({
             getState: vi.fn().mockReturnValue(roomState),
         }),
-        getVersion: vi.fn().mockReturnValue("default"),
         _unstable_getStickyEvents: vi
             .fn()
             .mockImplementation(() =>
@@ -258,7 +257,7 @@ export function mockRTCEvent(
 ): MatrixEvent {
     return {
         ...makeMockEvent(
-            stickyDuration !== undefined ? EventType.RTCMembership : EventType.GroupCallMemberPrefix,
+            stickyDuration !== undefined ? EventType.RTCMembershipStable : EventType.GroupCallMemberPrefix,
             sender,
             roomId,
             membershipData,

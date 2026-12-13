@@ -923,7 +923,7 @@ describe("rewriteDefaultRules", () => {
             ".m.rule.room_one_to_one",
             ".m.rule.is_room_mention",
             ".m.rule.reaction",
-            ".org.matrix.msc3786.rule.room.server_acl",
+            ".m.rule.room.server_acl",
         ]);
         expect(pushRules.global.underride?.map((r) => r.rule_id)).toEqual([
             "user-defined",
@@ -931,6 +931,79 @@ describe("rewriteDefaultRules", () => {
             // Assert that unknown default rules are maintained
             ".m.rule.fallback",
         ]);
+    });
+
+    it("should not duplicate the server ACL rule when the server provides it", () => {
+        const serverAclRule: IPushRule = {
+            rule_id: ".m.rule.room.server_acl",
+            default: true,
+            enabled: true,
+            conditions: [
+                { kind: ConditionKind.EventMatch, key: "type", pattern: "m.room.server_acl" },
+                { kind: ConditionKind.EventMatch, key: "state_key", pattern: "" },
+            ],
+            actions: [],
+        };
+        const pushRules = PushProcessor.rewriteDefaultRules(logger, {
+            device: {},
+            global: {
+                content: [],
+                override: [serverAclRule],
+                room: [],
+                sender: [],
+                underride: [],
+            },
+        });
+
+        expect(pushRules.global.override?.filter((r) => r.rule_id.endsWith("server_acl"))).toEqual([serverAclRule]);
+    });
+
+    describe("with a server which sends the server ACL rule under its unstable ID", () => {
+        const unstableServerAclRule: IPushRule = {
+            rule_id: ".org.matrix.msc3786.rule.room.server_acl",
+            default: true,
+            // as a user who wants to be notified of ACL changes would set it
+            enabled: false,
+            conditions: [
+                { kind: ConditionKind.EventMatch, key: "type", pattern: "m.room.server_acl" },
+                { kind: ConditionKind.EventMatch, key: "state_key", pattern: "" },
+            ],
+            actions: [],
+        };
+
+        function overrideRuleIds(override: IPushRule[]): string[] {
+            const pushRules = PushProcessor.rewriteDefaultRules(logger, {
+                device: {},
+                global: { content: [], override, room: [], sender: [], underride: [] },
+            });
+            return pushRules.global.override!.map((r) => r.rule_id);
+        }
+
+        it("keeps it in place of the stable rule, rather than adding the stable rule too", () => {
+            const pushRules = PushProcessor.rewriteDefaultRules(logger, {
+                device: {},
+                global: { content: [], override: [unstableServerAclRule], room: [], sender: [], underride: [] },
+            });
+
+            const ruleIds = pushRules.global.override!.map((r) => r.rule_id);
+            expect(ruleIds.filter((id) => id.endsWith("server_acl"))).toEqual([unstableServerAclRule.rule_id]);
+            expect(ruleIds.indexOf(unstableServerAclRule.rule_id)).toBeGreaterThan(ruleIds.indexOf(".m.rule.reaction"));
+            // so that the user's choice to disable it stands
+            expect(pushRules.global.override!.find((r) => r.rule_id === unstableServerAclRule.rule_id)!.enabled).toBe(
+                false,
+            );
+        });
+
+        it("adds no further rule if it sends the stable rule as well", () => {
+            const stableServerAclRule = { ...unstableServerAclRule, rule_id: ".m.rule.room.server_acl" };
+
+            expect(overrideRuleIds([stableServerAclRule, unstableServerAclRule])).toEqual([
+                ".m.rule.is_room_mention",
+                ".m.rule.reaction",
+                ".m.rule.room.server_acl",
+                ".org.matrix.msc3786.rule.room.server_acl",
+            ]);
+        });
     });
 
     it("should add missing msc3914 rule in correct place", () => {

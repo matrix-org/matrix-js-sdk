@@ -15,7 +15,7 @@ limitations under the License.
 */
 
 import type EventEmitter from "node:events";
-import type MockHttpBackend from "matrix-mock-request";
+import type MockHttpBackend from "../test-utils/HttpBackend";
 import {
     SlidingSync,
     SlidingSyncState,
@@ -130,7 +130,7 @@ describe("SlidingSync", () => {
                     expect(body.lists["a"]).toEqual(listInfo);
                     expect(body.extensions).toBeTruthy();
                     expect(body.extensions["custom_extension"]).toEqual({ initial: true });
-                    expect(req.queryParams!["pos"]).toBeUndefined();
+                    expect(req.queryParams["pos"]).toBeUndefined();
                     txnId = body.txn_id;
                 })
                 .respond(200, function () {
@@ -153,7 +153,7 @@ describe("SlidingSync", () => {
                     expect(body.lists["a"]).toEqual(listInfo);
                     expect(body.extensions).toBeTruthy();
                     expect(body.extensions["custom_extension"]).toEqual({ initial: true });
-                    expect(req.queryParams!["pos"]).toEqual("11");
+                    expect(req.queryParams["pos"]).toEqual("11");
                 })
                 .respond(200, function () {
                     return {
@@ -185,7 +185,7 @@ describe("SlidingSync", () => {
                     expect(body.lists["a"]).toEqual(listInfo);
                     expect(body.extensions).toBeTruthy();
                     expect(body.extensions["custom_extension"]).toEqual({ initial: true });
-                    expect(req.queryParams!["pos"]).toBeUndefined();
+                    expect(req.queryParams["pos"]).toBeUndefined();
                 })
                 .respond(200, function () {
                     return {

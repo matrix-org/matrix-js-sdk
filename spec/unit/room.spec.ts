@@ -3283,9 +3283,24 @@ describe("Room", function () {
             expect(thread.replyToEvent!.getId()).toBe(threadRoot.getId());
         });
 
-        it("should add event to thread without server side support", async () => {
+        it("should add event to thread without server side support, using the stable relation type", async () => {
             room.client.supportsThreads = () => true;
             Thread.setServerSideSupport(FeatureSupport.None);
+            expect(THREAD_RELATION_TYPE.name).toBe("m.thread");
+
+            const threadRoot = mkMessage();
+            const threadResponse1 = mkThreadResponse(threadRoot);
+            threadResponse1.getContent()["m.relates_to"]!.rel_type = "m.thread";
+
+            const thread = room.createThread(threadRoot.getId()!, threadRoot, [threadResponse1], false);
+
+            expect(thread.events).toContain(threadResponse1);
+        });
+
+        it("should add event to thread with only unstable server side support, using the unstable relation type", async () => {
+            room.client.supportsThreads = () => true;
+            Thread.setServerSideSupport(FeatureSupport.Experimental);
+            expect(THREAD_RELATION_TYPE.name).toBe("io.element.thread");
 
             const threadRoot = mkMessage();
             const threadResponse1 = mkThreadResponse(threadRoot);
@@ -3296,8 +3311,14 @@ describe("Room", function () {
             expect(thread.events).toContain(threadResponse1);
         });
 
+        it("stops using the unstable relation type once the server supports the stable one", () => {
+            Thread.setServerSideSupport(FeatureSupport.Experimental);
+            Thread.setServerSideSupport(FeatureSupport.Stable);
+            expect(THREAD_RELATION_TYPE.name).toBe("m.thread");
+        });
+
         afterAll(() => {
-            // Clear the latch created by `Thread.setServerSideSupport(FeatureSupport.None);`
+            // Clear the latch created by `Thread.setServerSideSupport(FeatureSupport.Experimental);`
             FILTER_RELATED_BY_SENDERS.setPreferUnstable(false);
             FILTER_RELATED_BY_REL_TYPES.setPreferUnstable(false);
             THREAD_RELATION_TYPE.setPreferUnstable(false);

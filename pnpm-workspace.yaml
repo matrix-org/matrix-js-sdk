@@ -1,11 +1,21 @@
 overrides:
-    expect: 30.5.2
     # https://github.com/advisories/GHSA-pqg4-j6r4-53mv
     shell-quote@1: ^1.11.0
+    # https://github.com/advisories/GHSA-g3hv-75wg-m249 & https://github.com/advisories/GHSA-c859-jr93-m5j4
+    minimatch@10: ^11.0.10
 
 allowBuilds:
     unrs-resolver: false
 
 minimumReleaseAgeExclude:
     - "@matrix-org/*"
-    - matrix-widget-api@1.20.0
+
+patchedDependencies:
+    # Compatibility with minimatch 11 (see overrides above), `Minimatch.matchOne` is now private
+    typedoc@0.28.20: patches/typedoc@0.28.20.patch
+
+packageExtensions:
+    # @fetch-mock/vitest imports types from `expect` without declaring it as a dependency
+    "@fetch-mock/vitest":
+        dependencies:
+            expect: ^30.5.2
