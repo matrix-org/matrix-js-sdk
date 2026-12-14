@@ -6561,21 +6561,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     }
 
     /**
-     * Requests a token to authenticate against a LiveKit SFU with (MSC4195).
-     *
-     * @param body - The details of the `m.rtc.member` event to obtain a token for, and the SFU to obtain it from.
-     * @returns The JWT to authenticate with when connecting to the SFU.
-     * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_FORBIDDEN error if we (or, when
-     * federating, our homeserver) are not joined to the room, or a M_INVALID_PARAM error if `url` is not one
-     * of the answering server's SFUs.
-     * @deprecated Use {@link getLivekitToken} instead.
-     * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
-     */
-    public async _unstable_getLivekitToken(body: LivekitGetTokenRequest): Promise<LivekitGetTokenResponse> {
-        return this.getLivekitToken(body);
-    }
-
-    /**
      * Hands over the management of a delayed MatrixRTC leave event to the homeserver (MSC4195).
      *
      * The homeserver restarts the delayed event for as long as it observes our connection to the SFU, and
@@ -6603,20 +6588,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             body,
             { prefix },
         );
-    }
-
-    /**
-     * Hands over the management of a delayed MatrixRTC leave event to the homeserver (MSC4195).
-     *
-     * @param body - The details of the `m.rtc.member` event and the delayed leave event to delegate, and the SFU
-     * we are connected to.
-     * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_BAD_JSON error if the delayed
-     * event's timeout is below one hour, or a M_INVALID_PARAM error if `url` is not one of the homeserver's SFUs.
-     * @deprecated Use {@link delegateDelayedLeave} instead.
-     * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
-     */
-    public async _unstable_delegateDelayedLeave(body: LivekitDelegateDelayedLeaveRequest): Promise<EmptyObject> {
-        return this.delegateDelayedLeave(body);
     }
 
     /**
