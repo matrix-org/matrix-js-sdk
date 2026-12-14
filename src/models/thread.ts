@@ -212,7 +212,10 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
         this.setEventMetadata(this.rootEvent);
     }
 
-    private onTimelineReset = async (): Promise<void> => {
+    private onTimelineReset = async (_room: Room | undefined, timelineSet: EventTimelineSet): Promise<void> => {
+        // The room also re-emits the resets of its thread timelines, including the one every thread makes when it
+        // starts fetching its initial events. Only a reset of the room's own timeline is a gappy sync.
+        if (timelineSet !== this.room.getUnfilteredTimelineSet()) return;
         // We hit a gappy sync, ask the server for an update
         await this.processRootEventPromise;
         this.processRootEventPromise = undefined;

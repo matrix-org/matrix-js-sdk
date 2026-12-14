@@ -20,7 +20,7 @@ import { FeatureSupport, Thread, THREAD_RELATION_TYPE, ThreadEvent } from "../..
 import { makeThreadEvent, mkThread, populateThread } from "../../test-utils/thread";
 import { TestClient } from "../../TestClient";
 import { emitPromise, mkEdit, mkMessage, mkReaction, mock } from "../../test-utils/test-utils";
-import { Direction, EventStatus, EventType, MatrixEvent, RelationType } from "../../../src";
+import { Direction, EventStatus, EventType, type IEvent, MatrixEvent, RelationType } from "../../../src";
 import { ReceiptType } from "../../../src/@types/read_receipts";
 import { getMockClientWithEventEmitter, mockClientMethodsUser } from "../../test-utils/client";
 import { ReEmitter } from "../../../src/ReEmitter";
@@ -797,6 +797,97 @@ describe("Thread", () => {
             } finally {
                 Thread.setServerSideSupport(previousSupport);
             }
+        });
+    });
+
+    describe("fetching the root event", () => {
+        let previousSupport: FeatureSupport;
+        let client: MatrixClient;
+        let room: Room;
+        let rootFetches: Map<string, number>;
+        let roots: Map<string, MatrixEvent>;
+
+        beforeEach(() => {
+            previousSupport = Thread.hasServerSideSupport;
+            Thread.setServerSideSupport(FeatureSupport.Stable);
+            const myUserId = "@alice:example.org";
+            const testClient = new TestClient(myUserId, "DEVICE", "ACCESS_TOKEN", undefined, {
+                timelineSupport: false,
+            });
+            client = testClient.client;
+            client.supportsThreads = vi.fn().mockReturnValue(true);
+            room = new Room("!room:z", client, myUserId, { pendingEventOrdering: PendingEventOrdering.Detached });
+            vi.spyOn(client, "getRoom").mockReturnValue(room);
+
+            rootFetches = new Map();
+            roots = new Map();
+            vi.spyOn(client, "fetchRoomEvent").mockImplementation(async (_roomId, eventId) => {
+                rootFetches.set(eventId, (rootFetches.get(eventId) ?? 0) + 1);
+                return roots.get(eventId)!.event;
+            });
+            vi.spyOn(client, "fetchRelations").mockImplementation(async (_roomId, eventId) => ({
+                chunk: [roots.get(eventId + "-reply")!.event as IEvent],
+            }));
+        });
+
+        afterEach(() => {
+            Thread.setServerSideSupport(previousSupport);
+        });
+
+        function createThread(name: string): Thread {
+            const root = mkMessage({ room: room.roomId, user: "@alice:example.org", msg: name, event: true });
+            const reply = mkMessage({
+                room: room.roomId,
+                user: "@alice:example.org",
+                msg: "Reply",
+                relatesTo: { rel_type: THREAD_RELATION_TYPE.name, event_id: root.getId()! },
+                event: true,
+            });
+            root.setUnsigned({
+                "m.relations": {
+                    [THREAD_RELATION_TYPE.name]: {
+                        count: 1,
+                        current_user_participated: true,
+                        latest_event: reply.event,
+                    },
+                },
+            });
+            roots.set(root.getId()!, root);
+            roots.set(root.getId()! + "-reply", reply);
+            return room.createThread(root.getId()!, root, [], false);
+        }
+
+        it("fetches the root of each thread only once while initialising the threads of a room", async () => {
+            const threads = [createThread("Root 1"), createThread("Root 2"), createThread("Root 3")];
+            await Promise.all(threads.map((thread) => emitPromise(thread, ThreadEvent.Update)));
+            await sleep(0);
+
+            for (const thread of threads) {
+                expect(thread.initialEventsFetched).toBe(true);
+                expect(rootFetches.get(thread.id)).toBe(1);
+            }
+        });
+
+        it("fetches the root again after the live timeline of the room was reset", async () => {
+            const thread = createThread("Root");
+            await emitPromise(thread, ThreadEvent.Update);
+            await sleep(0);
+            expect(rootFetches.get(thread.id)).toBe(1);
+
+            // a gappy sync, followed by a new reply that makes the thread look at its root again
+            room.resetLiveTimeline();
+            await sleep(0);
+            const reply = mkMessage({
+                room: room.roomId,
+                user: "@alice:example.org",
+                msg: "Another reply",
+                relatesTo: { rel_type: THREAD_RELATION_TYPE.name, event_id: thread.id },
+                event: true,
+            });
+            await room.addLiveEvents([reply], { addToState: false });
+            await sleep(0);
+
+            expect(rootFetches.get(thread.id)).toBe(2);
         });
     });
 
