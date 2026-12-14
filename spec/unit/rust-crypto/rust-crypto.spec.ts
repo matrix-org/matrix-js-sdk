@@ -2172,6 +2172,33 @@ describe("RustCrypto", () => {
                 // ... and we should create a new dehydration key.
                 expect(await secretStorage.get("org.matrix.msc3814")).not.toEqual(origDehydrationKey);
             });
+
+            it("should push the dehydration key to verified devices when it is reset", async () => {
+                const pushSpy = vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockResolvedValue();
+
+                await rustCrypto.startDehydration({ createNewKey: true });
+
+                expect(pushSpy).toHaveBeenCalledExactlyOnceWith("org.matrix.msc3814");
+            });
+
+            it("should not push the dehydration key if it is unchanged", async () => {
+                await setUpInitialDehydratedDevice();
+                const pushSpy = vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockResolvedValue();
+
+                await rustCrypto.startDehydration();
+
+                expect(pushSpy).not.toHaveBeenCalled();
+            });
+
+            it("should still reset the dehydration key if pushing it fails", async () => {
+                const origDehydrationKey = await setUpInitialDehydratedDevice();
+                vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockRejectedValue(new Error("claim failed"));
+
+                await rustCrypto.startDehydration({ createNewKey: true });
+
+                expect(putDehydratedDeviceMock).toHaveBeenCalled();
+                expect(await secretStorage.get("org.matrix.msc3814")).not.toEqual(origDehydrationKey);
+            });
         });
 
         it("should handle errors when deleting a dehydrated device", async () => {
