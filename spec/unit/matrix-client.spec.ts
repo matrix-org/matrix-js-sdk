@@ -4453,7 +4453,7 @@ describe("MatrixClient", function () {
     });
 
     describe("MSC4195 LiveKit endpoints", () => {
-        describe.each([["getLivekitToken" as const], ["_unstable_getLivekitToken" as const]])("%s", (method) => {
+        describe("getLivekitToken", () => {
             const body = {
                 url: "wss://livekit.example.com",
                 room_id: "!room:example.com",
@@ -4475,7 +4475,7 @@ describe("MatrixClient", function () {
                         data: { jwt: "thejwt" } satisfies LivekitGetTokenResponse,
                     },
                 ];
-                expect(await client[method](body)).toEqual({ jwt: "thejwt" });
+                expect(await client.getLivekitToken(body)).toEqual({ jwt: "thejwt" });
                 expect(httpLookups.length).toEqual(0);
             });
 
@@ -4498,7 +4498,7 @@ describe("MatrixClient", function () {
                         data: { jwt: "theremotejwt" } satisfies LivekitGetTokenResponse,
                     },
                 ];
-                expect(await client[method](remoteBody)).toEqual({ jwt: "theremotejwt" });
+                expect(await client.getLivekitToken(remoteBody)).toEqual({ jwt: "theremotejwt" });
                 expect(httpLookups.length).toEqual(0);
             });
 
@@ -4515,62 +4515,59 @@ describe("MatrixClient", function () {
                         error: { httpStatus: 400, errcode: "M_INVALID_PARAM" },
                     },
                 ];
-                await expect(client[method]({ ...body, url: "wss://not-an-sfu.example.com" })).rejects.toThrow(
+                await expect(client.getLivekitToken({ ...body, url: "wss://not-an-sfu.example.com" })).rejects.toThrow(
                     expect.objectContaining({ errcode: "M_INVALID_PARAM" }),
                 );
                 expect(httpLookups.length).toEqual(0);
             });
         });
 
-        describe.each([["delegateDelayedLeave" as const], ["_unstable_delegateDelayedLeave" as const]])(
-            "%s",
-            (method) => {
-                const body = {
-                    url: "wss://livekit.example.com",
-                    room_id: "!room:example.com",
-                    slot_id: "m.call#ROOM",
-                    member_id: "xyzABCDEF10123",
-                    delay_id: "1234567890",
-                } satisfies LivekitDelegateDelayedLeaveRequest;
+        describe("delegateDelayedLeave", () => {
+            const body = {
+                url: "wss://livekit.example.com",
+                room_id: "!room:example.com",
+                slot_id: "m.call#ROOM",
+                member_id: "xyzABCDEF10123",
+                delay_id: "1234567890",
+            } satisfies LivekitDelegateDelayedLeaveRequest;
 
-                it.each([
-                    [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
-                    [{}, "/_matrix/client/unstable/io.element.msc4195"],
-                ])("makes a well-formed request when /versions advertises %j", async (features, prefix) => {
-                    unstableFeatures = features;
-                    httpLookups = [
-                        {
-                            method: "POST",
-                            path: "/rtc/livekit/delegate_delayed_leave",
-                            prefix,
-                            expectBody: body,
-                            data: {},
-                        },
-                    ];
-                    expect(await client[method](body)).toEqual({});
-                    expect(httpLookups.length).toEqual(0);
-                });
+            it.each([
+                [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
+                [{}, "/_matrix/client/unstable/io.element.msc4195"],
+            ])("makes a well-formed request when /versions advertises %j", async (features, prefix) => {
+                unstableFeatures = features;
+                httpLookups = [
+                    {
+                        method: "POST",
+                        path: "/rtc/livekit/delegate_delayed_leave",
+                        prefix,
+                        expectBody: body,
+                        data: {},
+                    },
+                ];
+                expect(await client.delegateDelayedLeave(body)).toEqual({});
+                expect(httpLookups.length).toEqual(0);
+            });
 
-                it.each([
-                    [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
-                    [{}, "/_matrix/client/unstable/io.element.msc4195"],
-                ])("propagates errors from the homeserver", async (features, prefix) => {
-                    unstableFeatures = features;
-                    httpLookups = [
-                        {
-                            method: "POST",
-                            path: "/rtc/livekit/delegate_delayed_leave",
-                            prefix,
-                            error: { httpStatus: 404, errcode: "M_NOT_FOUND" },
-                        },
-                    ];
-                    await expect(client[method](body)).rejects.toThrow(
-                        expect.objectContaining({ errcode: "M_NOT_FOUND" }),
-                    );
-                    expect(httpLookups.length).toEqual(0);
-                });
-            },
-        );
+            it.each([
+                [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
+                [{}, "/_matrix/client/unstable/io.element.msc4195"],
+            ])("propagates errors from the homeserver", async (features, prefix) => {
+                unstableFeatures = features;
+                httpLookups = [
+                    {
+                        method: "POST",
+                        path: "/rtc/livekit/delegate_delayed_leave",
+                        prefix,
+                        error: { httpStatus: 404, errcode: "M_NOT_FOUND" },
+                    },
+                ];
+                await expect(client.delegateDelayedLeave(body)).rejects.toThrow(
+                    expect.objectContaining({ errcode: "M_NOT_FOUND" }),
+                );
+                expect(httpLookups.length).toEqual(0);
+            });
+        });
     });
 
     describe("Well-known", () => {
