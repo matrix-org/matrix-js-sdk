@@ -79,6 +79,8 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         private readonly http: MatrixHttpApi<IHttpOpts & { onlyData: true }>,
         private readonly outgoingRequestProcessor: OutgoingRequestProcessor,
         private readonly secretStorage: ServerSideSecretStorage,
+        /** Push the named secret to our other verified devices. */
+        private readonly pushSecret: (name: string) => Promise<void>,
     ) {
         super();
     }
@@ -187,7 +189,8 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
     /**
      * Reset the dehydration key.
      *
-     * Creates a new key and stores it in secret storage.
+     * Creates a new key, stores it in secret storage, and pushes it to our
+     * other verified devices.
      *
      * @returns The newly-generated key.
      */
@@ -196,6 +199,14 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         await this.secretStorage.store(SECRET_STORAGE_NAME, key.toBase64());
         // Also cache it in the rust SDK's crypto store.
         await this.cacheKey(key);
+
+        // The key is already saved, so a failed push must not fail the reset.
+        // Other devices can still fetch the key from secret storage.
+        try {
+            await this.pushSecret(SECRET_STORAGE_NAME);
+        } catch (e) {
+            this.logger.warn("dehydration: Error pushing key to other devices:", e);
+        }
         return key;
     }
 

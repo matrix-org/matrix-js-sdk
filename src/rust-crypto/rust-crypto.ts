@@ -198,6 +198,7 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
             http,
             this.outgoingRequestProcessor,
             secretStorage,
+            (name) => this.pushSecretToVerifiedDevices(name),
         );
         this.eventDecryptor = new EventDecryptor(this.logger, olmMachine, this.perSessionBackupDownloader);
 
