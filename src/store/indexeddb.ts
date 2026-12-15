@@ -343,6 +343,9 @@ export class IndexedDBStore extends MemoryStore {
                     logger.warn("IndexedDB sync save aborted; keeping saved data", e);
                     return;
                 }
+                // The worker backend still clears the database on degradation.
+                const connectionLost =
+                    this.backend instanceof LocalIndexedDBStoreBackend && this.backend.isConnectionLost();
                 logger.error("IndexedDBStore failure, degrading to MemoryStore", e);
                 this.emitter.emit("degraded", e as Error);
                 try {
@@ -350,9 +353,11 @@ export class IndexedDBStore extends MemoryStore {
                     // cache (the app will still function correctly without the data).
                     // It's possible that deleting repair IndexedDB for the next app load,
                     // potentially by making a little more space available.
-                    logger.log("IndexedDBStore trying to delete degraded data");
-                    await this.backend.clearDatabase();
-                    logger.log("IndexedDBStore delete after degrading succeeded");
+                    if (!connectionLost) {
+                        logger.log("IndexedDBStore trying to delete degraded data");
+                        await this.backend.clearDatabase();
+                        logger.log("IndexedDBStore delete after degrading succeeded");
+                    }
                 } catch (e) {
                     logger.warn("IndexedDBStore delete after degrading failed", e);
                 }

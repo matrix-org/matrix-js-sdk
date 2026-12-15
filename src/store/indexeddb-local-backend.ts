@@ -136,6 +136,7 @@ export class LocalIndexedDBStoreBackend implements IIndexedDBBackend {
     private readonly syncAccumulator: SyncAccumulator;
     private db?: IDBDatabase;
     private disconnected = true;
+    private closedByBrowser = false;
     private _isNewlyCreated = false;
     private syncToDatabasePromise?: Promise<void>;
     private pendingUserPresenceData: UserTuple[] = [];
@@ -198,6 +199,7 @@ export class LocalIndexedDBStoreBackend implements IIndexedDBBackend {
         return reqAsEventPromise(req).then(async () => {
             logger.log(`LocalIndexedDBStoreBackend.connect: connected`);
             this.db = req.result;
+            this.closedByBrowser = false;
 
             // add a poorly-named listener for when deleteDatabase is called
             // so we can close our db connections.
@@ -208,6 +210,7 @@ export class LocalIndexedDBStoreBackend implements IIndexedDBBackend {
             };
             this.db.onclose = (): void => {
                 this.disconnected = true;
+                this.closedByBrowser = true;
                 this.db = undefined;
                 onClose?.();
             };
@@ -227,6 +230,20 @@ export class LocalIndexedDBStoreBackend implements IIndexedDBBackend {
                 return this.connectInternal(onClose, false);
             }
         });
+    }
+
+    /** @returns whether the browser closed this connection, or is closing it. */
+    public isConnectionLost(): boolean {
+        if (this.closedByBrowser) return true;
+
+        // WebKit marks the connection as closing before reporting failed requests and firing `close`.
+        // This probe queues no requests, so the transaction auto-completes.
+        try {
+            this.db?.transaction("sync", "readonly");
+            return false;
+        } catch (e) {
+            return (e as Error | null)?.name === "InvalidStateError";
+        }
     }
 
     /** @returns whether or not the database was newly created in this session. */
