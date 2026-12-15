@@ -247,7 +247,9 @@ export class IndexedDBStore extends MemoryStore {
         return Promise.resolve();
     }
 
-    private reallySave = this.degradable((): Promise<void> => {
+    private reallySave = this.degradable(() => this.saveToDatabase(), null, true);
+
+    private saveToDatabase(): Promise<void> {
         this.syncTs = Date.now(); // set now to guard against multi-writes
 
         // work out changed users (this doesn't handle deletions but you
@@ -263,8 +265,12 @@ export class IndexedDBStore extends MemoryStore {
             this.userModifiedMap[u.userId] = u.getLastModifiedTime();
         }
 
-        return this.backend.syncToDatabase(userTuples);
-    }, null);
+        return this.backend.syncToDatabase(userTuples).catch((e) => {
+            // Retry presence that was not saved.
+            for (const [userId] of userTuples) delete this.userModifiedMap[userId];
+            throw e;
+        });
+    }
 
     public setSyncData = this.degradable((syncData: ISyncResponse): Promise<void> => {
         return this.backend.setSyncData(syncData);
@@ -319,11 +325,13 @@ export class IndexedDBStore extends MemoryStore {
      *
      * @param func - The degradable work to do.
      * @param fallback - The method name for fallback.
+     * @param keepOnAbort - Keep the previous sync data and retry on the next save.
      * @returns A wrapped member function.
      */
     private degradable<A extends Array<any>, F extends keyof MemoryStore | null, R = void>(
         func: DegradableFn<A, R>,
         fallback: F,
+        keepOnAbort = false,
     ): DegradableFn<A, F extends string ? R : void> {
         const fallbackFn = fallback ? (super[fallback] as (...args: A) => Promise<R>) : null;
 
@@ -331,6 +339,10 @@ export class IndexedDBStore extends MemoryStore {
             try {
                 return await func.call(this, ...args);
             } catch (e) {
+                if (keepOnAbort && (e as Error | null)?.name === "AbortError") {
+                    logger.warn("IndexedDB sync save aborted; keeping saved data", e);
+                    return;
+                }
                 logger.error("IndexedDBStore failure, degrading to MemoryStore", e);
                 this.emitter.emit("degraded", e as Error);
                 try {

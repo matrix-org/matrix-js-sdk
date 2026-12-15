@@ -21,7 +21,8 @@ limitations under the License.
 import "fake-indexeddb/auto";
 import { IDBFactory } from "fake-indexeddb";
 
-import { IndexedDBStore, type IStateEventWithRoomId, MemoryStore, User, UserEvent } from "../../../src";
+import { IndexedDBStore, type IStateEventWithRoomId, MatrixEvent, MemoryStore, User, UserEvent } from "../../../src";
+import type { ISyncResponse } from "../../../src/sync-accumulator";
 import { emitPromise } from "../../test-utils/test-utils";
 import { LocalIndexedDBStoreBackend } from "../../../src/store/indexeddb-local-backend";
 import { RemoteIndexedDBStoreBackend } from "../../../src/store/indexeddb-remote-backend";
@@ -439,5 +440,87 @@ describe("IndexedDBStore", () => {
         await store.startup();
         await store.destroy();
         expect(terminate).toHaveBeenCalled();
+    });
+
+    describe("sync save failures", () => {
+        let factory: IDBFactory;
+        let store: IndexedDBStore;
+        const degraded = vi.fn();
+        const syncResponse = (nextBatch: string): ISyncResponse => ({
+            next_batch: nextBatch,
+            rooms: { join: {}, invite: {}, leave: {}, knock: {} },
+            account_data: { events: [] },
+        });
+
+        const openStore = async () => {
+            const store = new IndexedDBStore({ indexedDB: factory });
+            onTestFinished(() => store.destroy());
+            store.setUserCreator((userId) => new User(userId));
+            await store.startup();
+            return store;
+        };
+
+        const abortNextPut = () => {
+            const put = IDBObjectStore.prototype.put;
+            const spy = vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(function (
+                this: IDBObjectStore,
+                ...args
+            ) {
+                const request = put.apply(this, args);
+                request.addEventListener("success", () => this.transaction.abort());
+                return request;
+            });
+            onTestFinished(() => spy.mockRestore());
+        };
+
+        beforeEach(async () => {
+            factory = new IDBFactory();
+            store = await openStore();
+            store.on("degraded", degraded);
+            await store.setSyncData(syncResponse("saved"));
+            await store.save(true);
+        });
+
+        it("keeps the saved token on abort and retries sync data and presence on the next save", async () => {
+            const user = new User("@bob:example.org");
+            user.setPresenceEvent(
+                new MatrixEvent({ type: "m.presence", sender: user.userId, content: { presence: "online" } }),
+            );
+            store.storeUser(user);
+
+            await store.setSyncData(syncResponse("aborted"));
+            abortNextPut();
+            await store.save(true);
+
+            expect(degraded).not.toHaveBeenCalled();
+            expect(await (await openStore()).getSavedSyncToken()).toBe("saved");
+
+            await store.save(true);
+            const reader = await openStore();
+            expect(await reader.getSavedSyncToken()).toBe("aborted");
+            expect(reader.getUser(user.userId)?.events.presence?.getContent()).toEqual({ presence: "online" });
+        });
+
+        it("degrades on a non-abort sync save failure", async () => {
+            const error = new DOMException("The database connection is closing", "InvalidStateError");
+            const db = (store.backend as LocalIndexedDBStoreBackend)["db"]!;
+            const transaction = vi.spyOn(db, "transaction").mockImplementationOnce(() => {
+                throw error;
+            });
+            onTestFinished(() => transaction.mockRestore());
+            await store.save(true);
+
+            expect(degraded).toHaveBeenCalledWith(error);
+            expect(await (await openStore()).getSavedSyncToken()).toBeUndefined();
+        });
+
+        it("degrades on an aborted client options write", async () => {
+            await store.storeClientOptions({ lazyLoadMembers: true });
+            abortNextPut();
+            await store.storeClientOptions({ lazyLoadMembers: false });
+
+            expect(degraded).toHaveBeenCalledWith(expect.objectContaining({ name: "AbortError" }));
+            expect(await (await openStore()).getClientOptions()).toBeUndefined();
+        });
     });
 });

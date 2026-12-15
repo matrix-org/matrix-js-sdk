@@ -95,8 +95,11 @@ function txnAsPromise(txn: IDBTransaction): Promise<Event> {
         txn.oncomplete = function (event): void {
             resolve(event);
         };
-        txn.onerror = function (): void {
-            reject(txn.error);
+        txn.onerror = function (event): void {
+            reject(txn.error ?? (event.target as IDBRequest | null)?.error);
+        };
+        txn.onabort = function (): void {
+            reject(txn.error ?? new DOMException("Transaction aborted", "AbortError"));
         };
     });
 }
