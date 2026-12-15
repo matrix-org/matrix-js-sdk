@@ -3807,6 +3807,47 @@ describe("Room", function () {
         });
     });
 
+    describe("getThreadIdsWithUnreadNotifications", () => {
+        it("is empty by default", () => {
+            expect(room.getThreadIdsWithUnreadNotifications()).toEqual([]);
+        });
+
+        it("lists threads with a total or a highlight count, but not those at zero or the room count", () => {
+            room.setUnreadNotificationCount(NotificationCountType.Total, 4);
+            room.setThreadUnreadNotificationCount("$total", NotificationCountType.Total, 1);
+            room.setThreadUnreadNotificationCount("$highlight", NotificationCountType.Highlight, 2);
+            room.setThreadUnreadNotificationCount("$zero", NotificationCountType.Total, 0);
+
+            expect(room.getThreadIdsWithUnreadNotifications().sort()).toEqual(["$highlight", "$total"]);
+        });
+
+        it("lists threads that are not loaded in the room", () => {
+            room.setThreadUnreadNotificationCount("$unknown", NotificationCountType.Total, 1);
+
+            expect(room.getThread("$unknown")).toBeNull();
+            expect(room.getThreadIdsWithUnreadNotifications()).toEqual(["$unknown"]);
+        });
+
+        it("lists only the excepted threads after a reset", () => {
+            room.setThreadUnreadNotificationCount("$one", NotificationCountType.Total, 1);
+            room.setThreadUnreadNotificationCount("$two", NotificationCountType.Total, 1);
+
+            room.resetThreadUnreadNotificationCountFromSync(["$two"]);
+
+            expect(room.getThreadIdsWithUnreadNotifications()).toEqual(["$two"]);
+        });
+
+        it("keeps threads with a highlight in an encrypted room after a reset", () => {
+            room.hasEncryptionStateEvent = vi.fn().mockReturnValue(true);
+            room.setThreadUnreadNotificationCount("$total", NotificationCountType.Total, 1);
+            room.setThreadUnreadNotificationCount("$highlight", NotificationCountType.Highlight, 1);
+
+            room.resetThreadUnreadNotificationCountFromSync();
+
+            expect(room.getThreadIdsWithUnreadNotifications()).toEqual(["$highlight"]);
+        });
+    });
+
     describe("threadsAggregateNotificationType", () => {
         it("defaults to null", () => {
             expect(room.threadsAggregateNotificationType).toBeNull();
