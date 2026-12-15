@@ -59,6 +59,7 @@ export class TimelineWindow {
     private start?: TimelineIndex;
     private end?: TimelineIndex;
     private eventCount = 0;
+    private room?: Room;
 
     /**
      * Construct a TimelineWindow.
@@ -74,8 +75,9 @@ export class TimelineWindow {
      * on {@link RoomEvent.Timeline} events.
      *
      * <p>Note that constructing an instance of this class for a room adds a
-     * listener for RoomEvent.Timeline events which is never removed. In theory
-     * this should not cause a leak since the EventEmitter uses weak mappings.
+     * listener for RoomEvent.Timeline events to that room. The EventEmitter holds
+     * it strongly, so call {@link TimelineWindow#destroy} when you are done with the
+     * window, or the room keeps the window alive.
      *
      * @param client -   MatrixClient to be used for context/pagination
      *   requests.
@@ -90,7 +92,17 @@ export class TimelineWindow {
         opts: IOpts = {},
     ) {
         this.windowLimit = opts.windowLimit || 1000;
-        timelineSet.room?.on(RoomEvent.Timeline, this.onTimelineEvent.bind(this));
+        this.room = timelineSet.room ?? undefined;
+        this.room?.on(RoomEvent.Timeline, this.onTimelineEvent);
+    }
+
+    /**
+     * Stop listening to the room. Call this when the window is no longer needed, otherwise the room
+     * keeps a reference to the window. The window must not be used afterwards. Calling it again does nothing.
+     */
+    public destroy(): void {
+        this.room?.off(RoomEvent.Timeline, this.onTimelineEvent);
+        this.room = undefined;
     }
 
     /**
@@ -197,11 +209,11 @@ export class TimelineWindow {
         return false;
     }
 
-    private onTimelineEvent(_event?: MatrixEvent, _room?: Room, _atStart?: boolean, removed?: boolean): void {
+    private onTimelineEvent = (_event?: MatrixEvent, _room?: Room, _atStart?: boolean, removed?: boolean): void => {
         if (removed) {
             this.onEventRemoved();
         }
-    }
+    };
 
     /**
      * If an event was removed, meaning this window is longer than the timeline,
