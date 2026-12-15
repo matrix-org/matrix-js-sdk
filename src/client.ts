@@ -544,6 +544,23 @@ export interface IStartClientOpts {
     threadSupport?: boolean;
 
     /**
+     * Only used together with `threadSupport`. When true, a {@link Thread} does not fetch its root event and
+     * its latest replies when it is created, but takes the reply count and the latest reply from the thread
+     * summary that the server bundles with the root event (if the root event is known). The rest is fetched
+     * once {@link Thread.fetchInitialEvents} is called.
+     *
+     * Without it, every thread that a sync response or a thread list mentions fetches its root event and
+     * `/relations` right away, which adds up to many requests for rooms with many threads.
+     *
+     * Until `fetchInitialEvents()` is called, a thread shows the summary that its root event had when the client
+     * received it. That can lag behind (replies sent while the client was not syncing, redactions), and for a thread
+     * whose root event is not known there is no summary: it counts the replies the client has seen. Call
+     * `fetchInitialEvents()` for the threads that are shown.
+     * Default: false.
+     */
+    lazyLoadThreads?: boolean;
+
+    /**
      * @experimental
      */
     slidingSync?: SlidingSync;

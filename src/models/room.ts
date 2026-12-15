@@ -104,6 +104,10 @@ interface IOpts {
      */
     timelineSupport?: boolean;
     lazyLoadMembers?: boolean;
+    /**
+     * See the `lazyLoadThreads` client option.
+     */
+    lazyLoadThreads?: boolean;
 }
 
 export interface IRecommendedVersion {
@@ -2599,6 +2603,7 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
             room: this,
             client: this.client,
             pendingEventOrdering: this.opts.pendingEventOrdering,
+            lazyLoad: this.opts.lazyLoadThreads,
             receipts: this.cachedThreadReadReceipts.get(threadId) ?? [],
         });
 
