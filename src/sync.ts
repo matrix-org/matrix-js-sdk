@@ -325,6 +325,12 @@ export class SyncApi {
         const filter = new Filter(this.client.credentials.userId);
         filter.setTimelineLimit(1);
         filter.setIncludeLeaveRooms(true);
+        // The rooms the client's own filter leaves out are left out of the left-rooms sync too.
+        const notRooms = this.opts.filter?.getDefinition().room?.not_rooms;
+        if (notRooms?.length) {
+            const definition = filter.getDefinition();
+            filter.setDefinition({ ...definition, room: { ...definition.room, not_rooms: notRooms } });
+        }
 
         const localTimeoutMs = this.opts.pollTimeout! + BUFFER_PERIOD_MS;
 

@@ -38,6 +38,7 @@ import {
     RelationType,
     EventType,
     MatrixEventEvent,
+    Filter,
 } from "../../src";
 import { ReceiptType } from "../../src/@types/read_receipts";
 import { UNREAD_THREAD_NOTIFICATIONS } from "../../src/@types/sync";
@@ -2533,6 +2534,51 @@ describe("MatrixClient syncing", () => {
                     "A new room topic",
                 );
             });
+        });
+    });
+    describe("syncLeftRooms with rooms the client's filter leaves out", () => {
+        beforeEach(async () => {
+            const filter = new Filter(selfUserId);
+            filter.setDefinition({ room: { not_rooms: [roomTwo] } });
+            void client!.startClient({ filter });
+
+            await httpBackend!.flushAllExpected();
+            // flush the running client's /sync out of the queue, as above
+            httpBackend!.when("GET", "/sync").respond(200, {});
+        });
+
+        it("should leave the same rooms out of the left-rooms filter", () => {
+            httpBackend!
+                .when("POST", "/filter")
+                .check((req) => {
+                    expect(req.data).toEqual({
+                        room: {
+                            timeline: { limit: 1 },
+                            include_leave: true,
+                            not_rooms: [roomTwo],
+                        },
+                    });
+                })
+                .respond(200, { filter_id: "another_id" });
+
+            const prom = new Promise<void>((resolve) => {
+                httpBackend!
+                    .when("GET", "/sync")
+                    .check((req) => {
+                        expect(req.queryParams.filter).toEqual("another_id");
+                        resolve();
+                    })
+                    .respond(200, {});
+            });
+
+            client!.syncLeftRooms();
+
+            return Promise.all([
+                httpBackend!.flush("/filter").then(() => {
+                    return httpBackend!.flushAllExpected();
+                }),
+                prom,
+            ]);
         });
     });
 
