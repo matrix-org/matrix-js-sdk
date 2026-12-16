@@ -518,6 +518,7 @@ describe("MatrixClient syncing", () => {
                 processSyncChanges: vi.fn().mockResolvedValue([]),
                 onSyncCompleted: vi.fn(),
                 stop: vi.fn(),
+                markAllTrackedUsersAsDirty: vi.fn(),
             };
             // @ts-ignore private field
             client!.cryptoBackend = cryptoCallbacks;
@@ -545,6 +546,7 @@ describe("MatrixClient syncing", () => {
                 processSyncChanges: vi.fn().mockRejectedValue(new Error("crypto store is broken")),
                 onSyncCompleted: vi.fn(),
                 stop: vi.fn(),
+                markAllTrackedUsersAsDirty: vi.fn(),
             };
             // @ts-ignore private field
             client!.cryptoBackend = cryptoCallbacks;
@@ -567,6 +569,73 @@ describe("MatrixClient syncing", () => {
 
             expect(cryptoCallbacks.processSyncChanges).toHaveBeenCalledTimes(1);
             expect(client!.getRoom(roomOne)).toBeTruthy();
+        });
+
+        it("should reset tracked users on an initial sync, but not on subsequent syncs", async () => {
+            // If we don't have a prior sync token, we will do an initial sync.
+            // When we do this, we should tell the crypto callbacks to reset its
+            // device tracking.  After the initial sync is done, we should not
+            // reset the device tracking again when we sync again.
+            const cryptoCallbacks = {
+                processSyncChanges: vi.fn().mockResolvedValue([]),
+                onSyncCompleted: vi.fn(),
+                stop: vi.fn(),
+                markAllTrackedUsersAsDirty: vi.fn(),
+            };
+            // @ts-ignore private field
+            client!.cryptoBackend = cryptoCallbacks;
+
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams).not.toHaveProperty("since");
+                    expect(cryptoCallbacks.markAllTrackedUsersAsDirty.mock.calls).toHaveLength(1);
+                })
+                .respond(200, syncData);
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams.since).toEqual(syncData.next_batch);
+                    expect(cryptoCallbacks.markAllTrackedUsersAsDirty.mock.calls).toHaveLength(1);
+                })
+                .respond(200, syncData);
+
+            client!.startClient();
+
+            await httpBackend!.flushAllExpected();
+        });
+
+        it("should not reset tracked users on the first sync if it's not an initial sync", async () => {
+            // If we have a saved sync token, we don't need to reset our device
+            // tracking since we aren't doing an initial sync.
+            const cryptoCallbacks = {
+                processSyncChanges: vi.fn().mockResolvedValue([]),
+                onSyncCompleted: vi.fn(),
+                stop: vi.fn(),
+                markAllTrackedUsersAsDirty: vi.fn(),
+            };
+            // @ts-ignore private field
+            client!.cryptoBackend = cryptoCallbacks;
+            client!.store.getSavedSyncToken = vi.fn().mockResolvedValue("this-is-a-token");
+
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams.since).toEqual("this-is-a-token");
+                    expect(cryptoCallbacks.markAllTrackedUsersAsDirty.mock.calls).toHaveLength(0);
+                })
+                .respond(200, syncData);
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams.since).toEqual(syncData.next_batch);
+                    expect(cryptoCallbacks.markAllTrackedUsersAsDirty.mock.calls).toHaveLength(0);
+                })
+                .respond(200, syncData);
+
+            client!.startClient();
+
+            await httpBackend!.flushAllExpected();
         });
     });
 
