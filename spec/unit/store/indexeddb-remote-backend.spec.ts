@@ -319,6 +319,23 @@ describe("RemoteIndexedDBStoreBackend", () => {
             });
         });
 
+        it("getUserProfileWithMetadata sends the command with the userId and returns the result", async () => {
+            const entry = {
+                profile: { displayname: "Alice" },
+                metadata: { displayname: { timestamp: 12345, fromSync: false } },
+            };
+            stubNextResult(entry);
+
+            const result = await backend.getUserProfileWithMetadata("@alice:example.org");
+
+            expect(result).toEqual(entry);
+            expect(mockPostMessage).toHaveBeenCalledWith({
+                command: "getUserProfileWithMetadata",
+                seq: expect.any(Number),
+                args: ["@alice:example.org"],
+            });
+        });
+
         it("storeUserProfiles sends the command with profile tuples as args", async () => {
             const tuples: [string, { displayname: string }][] = [["@alice:example.org", { displayname: "Alice" }]];
 
@@ -328,6 +345,19 @@ describe("RemoteIndexedDBStoreBackend", () => {
                 command: "storeUserProfiles",
                 seq: expect.any(Number),
                 args: [tuples],
+            });
+        });
+
+        it("storeUserProfiles forwards metadata when provided", async () => {
+            const profiles = new Map([["@alice:example.org", { displayname: "Alice" }]]);
+            const metadata = new Map([["@alice:example.org", { displayname: { timestamp: 12345, fromSync: false } }]]);
+
+            await backend.storeUserProfiles(profiles, metadata);
+
+            expect(mockPostMessage).toHaveBeenCalledWith({
+                command: "storeUserProfiles",
+                seq: expect.any(Number),
+                args: [profiles, metadata],
             });
         });
 

@@ -80,12 +80,52 @@ describe("IndexedDBStoreWorker", () => {
         );
     });
 
+    it("responds to getUserProfileWithMetadata", async () => {
+        const entry = {
+            profile: { displayname: "Alice" },
+            metadata: { displayname: { timestamp: 12345, fromSync: false } },
+        };
+        mockBackend.getUserProfileWithMetadata = vi.fn().mockResolvedValue(entry);
+
+        worker.onMessage({ data: { command: "getUserProfileWithMetadata", seq: 2, args: ["alice"] } } as MessageEvent);
+
+        expect(mockBackend.getUserProfileWithMetadata).toHaveBeenCalledWith("alice");
+
+        await waitFor(() =>
+            expect(postMessage).toHaveBeenCalledWith({
+                command: "cmd_success",
+                seq: 2,
+                result: entry,
+            }),
+        );
+    });
+
     it("responds to storeUserProfiles", async () => {
         mockBackend.storeUserProfiles = vi.fn().mockResolvedValue(undefined);
 
         worker.onMessage({ data: { command: "storeUserProfiles", seq: 2, args: [[]] } } as MessageEvent);
 
         expect(mockBackend.storeUserProfiles).toHaveBeenCalledWith([]);
+
+        await waitFor(() =>
+            expect(postMessage).toHaveBeenCalledWith({
+                command: "cmd_success",
+                seq: 2,
+                result: undefined,
+            }),
+        );
+    });
+
+    it("responds to storeUserProfiles with metadata", async () => {
+        mockBackend.storeUserProfiles = vi.fn().mockResolvedValue(undefined);
+        const profiles = new Map([["alice", { displayname: "Alice" }]]);
+        const metadata = new Map([["alice", { displayname: { timestamp: 12345, fromSync: false } }]]);
+
+        worker.onMessage({
+            data: { command: "storeUserProfiles", seq: 2, args: [profiles, metadata] },
+        } as MessageEvent);
+
+        expect(mockBackend.storeUserProfiles).toHaveBeenCalledWith(profiles, metadata);
 
         await waitFor(() =>
             expect(postMessage).toHaveBeenCalledWith({

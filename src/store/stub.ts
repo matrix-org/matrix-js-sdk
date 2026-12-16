@@ -278,6 +278,10 @@ export class StubStore implements IStore {
         return undefined;
     }
 
+    public async getUserProfileWithMetadata(): Promise<undefined> {
+        return undefined;
+    }
+
     public async storeUserProfiles(): Promise<void> {
         return;
     }

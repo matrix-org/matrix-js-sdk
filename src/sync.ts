@@ -24,7 +24,7 @@ limitations under the License.
  */
 
 import type { SyncCryptoCallbacks, SyncCryptoChanges } from "./common-crypto/CryptoBackend.ts";
-import { type SyncUserProfile, User } from "./models/user.ts";
+import { type SyncUserProfile, User, type UserProfileMetadata } from "./models/user.ts";
 import { NotificationCountType, Room, RoomEvent } from "./models/room.ts";
 import { deepCopy, noUnsafeEventProps, unsafeProp } from "./utils.ts";
 import { Filter } from "./filter.ts";
@@ -55,7 +55,7 @@ import {
 } from "./sync-accumulator.ts";
 import { MatrixEvent } from "./models/event.ts";
 import { type MatrixError, Method } from "./http-api/index.ts";
-import { type ISavedSync } from "./store/index.ts";
+import { getUserProfileCacheEntry, type ISavedSync } from "./store/index.ts";
 import { EventType } from "./@types/event.ts";
 import { type IPushRules } from "./@types/PushRules.ts";
 import { type IMarkerFoundOptions, RoomStateEvent } from "./models/room-state.ts";
@@ -1165,11 +1165,22 @@ export class SyncApi {
         if (typeof userUpdate === "object" && userUpdate !== null) {
             const usersToRemove: string[] = [];
             const profilesToAmend: Map<string, SyncUserProfile> = new Map();
+            const metadataToAmend: Map<string, UserProfileMetadata> = new Map();
+            const now = Date.now();
             for (const [userId, userData] of Object.entries(userUpdate)) {
                 logger.info(`Storing user profile ${userId}`, userData);
                 if (userData.profile_updates) {
-                    const existingProfile = await client.store.getUserProfile(userId);
-                    profilesToAmend.set(userId, { ...existingProfile, ...userData.profile_updates });
+                    const existingEntry = await getUserProfileCacheEntry(client.store, userId);
+                    profilesToAmend.set(userId, { ...existingEntry?.profile, ...userData.profile_updates });
+                    const updatedMetadata: UserProfileMetadata = { ...existingEntry?.metadata };
+                    for (const [fieldKey, fieldValue] of Object.entries(userData.profile_updates)) {
+                        if (fieldValue !== undefined) {
+                            updatedMetadata[fieldKey] = { timestamp: now, fromSync: true };
+                        } else {
+                            delete updatedMetadata[fieldKey];
+                        }
+                    }
+                    metadataToAmend.set(userId, updatedMetadata);
                 } else if (userData.profile_updates === null) {
                     usersToRemove.push(userId);
                 }
@@ -1178,7 +1189,7 @@ export class SyncApi {
                 await client.store.removeUserProfiles(usersToRemove);
             }
             if (profilesToAmend.size) {
-                await client.store.storeUserProfiles(profilesToAmend);
+                await client.store.storeUserProfiles(profilesToAmend, metadataToAmend);
             }
 
             // emit after we've update the store so that clients can get the updated profile if they want to

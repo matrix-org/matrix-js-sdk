@@ -62,4 +62,25 @@ describe("MemoryStore", () => {
             expect(store.accountData).toEqual(new Map());
         });
     });
+
+    describe("user profiles", () => {
+        it("stores profiles and external metadata independently and clears on removal", async () => {
+            const store = new MemoryStore();
+            const userId = "@alice:example.org";
+            const profile = { "displayname": "Alice", "m.status": { text: "Busy" } };
+            const metadata = {
+                "displayname": { timestamp: 100, fromSync: false },
+                "m.status": { timestamp: 200, fromSync: true },
+            };
+
+            await store.storeUserProfiles(new Map([[userId, profile]]), new Map([[userId, metadata]]));
+
+            await expect(store.getUserProfile(userId)).resolves.toEqual(profile);
+            await expect(store.getUserProfileWithMetadata(userId)).resolves.toEqual({ profile, metadata });
+
+            await store.removeUserProfiles([userId]);
+            await expect(store.getUserProfile(userId)).resolves.toBeUndefined();
+            await expect(store.getUserProfileWithMetadata(userId)).resolves.toBeUndefined();
+        });
+    });
 });
