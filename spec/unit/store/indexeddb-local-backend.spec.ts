@@ -64,6 +64,23 @@ describe("LocalIndexedDBStoreBackend", () => {
         await expect(backend.getUserProfile(userId)).resolves.toBeUndefined();
     });
 
+    it("stores, retrieves and removes the pending events of a room", async () => {
+        const roomId = "!room:example.org";
+        const events = [{ type: "m.room.message", content: { body: "hello" } }];
+        const encrypted = { iv: "iv", ciphertext: "ciphertext", mac: "mac" };
+
+        await expect(backend.getPendingEvents(roomId)).resolves.toBeUndefined();
+        await backend.setPendingEvents(roomId, events);
+        await expect(backend.getPendingEvents(roomId)).resolves.toEqual(events);
+        await expect(backend.getPendingEvents("!other:example.org")).resolves.toBeUndefined();
+
+        await backend.setPendingEvents(roomId, encrypted);
+        await expect(backend.getPendingEvents(roomId)).resolves.toEqual(encrypted);
+
+        await backend.removePendingEvents(roomId);
+        await expect(backend.getPendingEvents(roomId)).resolves.toBeUndefined();
+    });
+
     describe("syncToDatabase", () => {
         const readPersisted = async () => {
             const reader = new LocalIndexedDBStoreBackend(indexedDB, backend["dbName"].replace(/^matrix-js-sdk:/, ""));
