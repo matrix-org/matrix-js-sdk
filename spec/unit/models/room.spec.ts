@@ -16,7 +16,16 @@ limitations under the License.
 
 import { type MockedObject } from "vitest";
 
-import { Direction, EventType, type MatrixClient, MatrixEvent, Room } from "../../../src";
+import {
+    Direction,
+    EventStatus,
+    EventType,
+    type MatrixClient,
+    MatrixEvent,
+    PendingEventOrdering,
+    RelationType,
+    Room,
+} from "../../../src";
 
 const CREATOR_USER_ID = "@creator:example.org";
 const MODERATOR_USER_ID = "@moderator:example.org";
@@ -78,6 +87,89 @@ describe("Room", () => {
         expect(timeline[0].isRedacted()).toEqual(true); // test case
         expect(timeline[1].getId()).toEqual(redactionEvent.getId());
         expect(timeline[1].isRedacted()).toEqual(false); // "should never happen"
+    });
+
+    it("should apply live redactions to reactions only known from aggregation", async () => {
+        const mockClient = createMockClient();
+        const room = new Room("!room:example.org", mockClient, CREATOR_USER_ID);
+        const targetId = "$thread_root";
+
+        const createReaction = (eventId: string, sender: string): MatrixEvent =>
+            new MatrixEvent({
+                type: EventType.Reaction,
+                event_id: eventId,
+                sender,
+                room_id: room.roomId,
+                content: {
+                    "m.relates_to": {
+                        rel_type: RelationType.Annotation,
+                        event_id: targetId,
+                        key: "👍",
+                    },
+                },
+            });
+
+        const reaction1 = createReaction("$reaction_1", CREATOR_USER_ID);
+        const reaction2 = createReaction("$reaction_2", MODERATOR_USER_ID);
+
+        room.relations.aggregateChildEvent(reaction1);
+        room.relations.aggregateChildEvent(reaction2);
+
+        expect(room.findEventById("$reaction_1")).toBeUndefined();
+        const reactions = room.relations.getChildEventsForEvent(targetId, RelationType.Annotation, EventType.Reaction);
+        expect(reactions?.getRelations()).toEqual([reaction1, reaction2]);
+        expect(reactions?.getSortedAnnotationsByKey()?.[0][1].size).toBe(2);
+
+        // Redacting an unrelated event should leave aggregated reactions unchanged
+        await room.addLiveEvents([createRedaction("$unrelated")], { addToState: false });
+        expect(reactions?.getRelations()).toEqual([reaction1, reaction2]);
+
+        // Redacting reaction1 should redact and remove it from aggregation
+        await room.addLiveEvents([createRedaction("$reaction_1")], { addToState: false });
+        expect(reaction1.isRedacted()).toBe(true);
+        expect(reactions?.getRelations()).toEqual([reaction2]);
+        expect(reactions?.getSortedAnnotationsByKey()?.[0][1].size).toBe(1);
+    });
+
+    it("should apply pending redactions to reactions only known from aggregation", () => {
+        const mockClient = {
+            ...createMockClient(),
+            getEventMapper: vi.fn().mockReturnValue((event: Record<string, unknown>) => new MatrixEvent(event)),
+            store: {
+                getPendingEvents: vi.fn().mockResolvedValue([]),
+                setPendingEvents: vi.fn().mockResolvedValue(undefined),
+            },
+        } as unknown as MockedObject<MatrixClient>;
+        const room = new Room("!room:example.org", mockClient, CREATOR_USER_ID, {
+            pendingEventOrdering: PendingEventOrdering.Detached,
+        });
+        const targetId = "$thread_root";
+
+        const reaction = new MatrixEvent({
+            type: EventType.Reaction,
+            event_id: "$reaction_1",
+            sender: CREATOR_USER_ID,
+            room_id: room.roomId,
+            content: {
+                "m.relates_to": {
+                    rel_type: RelationType.Annotation,
+                    event_id: targetId,
+                    key: "👍",
+                },
+            },
+        });
+
+        room.relations.aggregateChildEvent(reaction);
+        expect(room.findEventById("$reaction_1")).toBeUndefined();
+
+        const reactions = room.relations.getChildEventsForEvent(targetId, RelationType.Annotation, EventType.Reaction);
+        expect(reactions?.getRelations()).toEqual([reaction]);
+
+        const pendingRedaction = createRedaction("$reaction_1");
+        pendingRedaction.status = EventStatus.SENDING;
+        room.addPendingEvent(pendingRedaction, "txn1");
+        expect(reaction.isRedacted()).toBe(true);
+        expect(reactions?.getRelations()).toEqual([]);
     });
 
     describe("MSC4293: Redact on ban", () => {
