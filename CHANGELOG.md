@@ -1,3 +1,17 @@
+Changes in [45.4.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.4.0) (2026-12-17)
+==================================================================================================
+**SECURITY** @matrix-org/matrix-sdk-crypto-wasm to v19.3.1, which includes the following changes relevant to this library:
+
++ MATRIXSEC-2026-1882 (Critical, [GHSA-f7mj-mq4w-h54w](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-f7mj-mq4w-h54w))
+
++ MATRIXSEC-2026-1897 (Critical, [GHSA-45gv-27rj-p9hg](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-45gv-27rj-p9hg))
+
++ MATRIXSEC-2026-1903 (Critical, [GHSA-847h-2gmw-xp5h](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-847h-2gmw-xp5h))
+
++ MATRIXSEC-2026-1894 (Critical, [GHSA-88h7-52fr-r3r8](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-88h7-52fr-r3r8))
+
++ [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650)
+
 Changes in [45.3.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.3.0) (2026-12-15)
 ==================================================================================================
 ## 🦖 Deprecations
