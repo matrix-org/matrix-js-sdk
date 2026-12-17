@@ -72,6 +72,10 @@ const DEHYDRATION_INTERVAL = 7 * 24 * 60 * 60 * 1000;
 export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevicesEvents, DehydratedDevicesEventMap> {
     /** the ID of the interval for periodically replacing the dehydrated device */
     private intervalId?: ReturnType<typeof setInterval>;
+    /**
+     * The timestamp of the next scheduled dehydration.
+     */
+    private nextScheduledDehydration: Date | null = null;
 
     public constructor(
         private readonly logger: Logger,
@@ -363,11 +367,21 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
 
         await this.createAndUploadDehydratedDevice();
         this.intervalId = setInterval(() => {
+            this.nextScheduledDehydration = new Date(Date.now() + DEHYDRATION_INTERVAL);
             this.createAndUploadDehydratedDevice().catch((error) => {
                 this.emit(CryptoEvent.DehydratedDeviceRotationError, error.message);
                 this.logger.error("Error creating dehydrated device:", error);
             });
         }, DEHYDRATION_INTERVAL);
+        this.nextScheduledDehydration = new Date(Date.now() + DEHYDRATION_INTERVAL);
+    }
+
+    /**
+     * @returns The timestamp of the next scheduled dehydration, or `null` if no
+     * dehydration has been scheduled.
+     */
+    public getNextScheduledDehydration() {
+        return this.nextScheduledDehydration;
     }
 
     /**
@@ -379,6 +393,7 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         if (this.intervalId) {
             clearInterval(this.intervalId);
             this.intervalId = undefined;
+            this.nextScheduledDehydration = null;
         }
     }
 

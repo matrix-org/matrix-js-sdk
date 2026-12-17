@@ -1534,6 +1534,13 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
     }
 
     /**
+     * Implementation of {@link CryptoApi#getNextScheduledDehydration}.
+     */
+    public getNextScheduledDehydration(): Date | null {
+        return this.dehydratedDeviceManager.getNextScheduledDehydration();
+    }
+
+    /**
      * Implementation of {@link CryptoApi#importSecretsBundle}.
      */
     public async importSecretsBundle(
