@@ -380,7 +380,7 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
      * @returns The timestamp of the next scheduled dehydration, or `null` if no
      * dehydration has been scheduled.
      */
-    public getNextScheduledDehydration() {
+    public getNextScheduledDehydration(): Date | null {
         return this.nextScheduledDehydration;
     }
 
