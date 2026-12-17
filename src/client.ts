@@ -2886,7 +2886,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         this.contentTransformCallbacks.push(transform);
         return () => {
             const index = this.contentTransformCallbacks.indexOf(transform);
-            if (index) this.contentTransformCallbacks.splice(index, 1);
+            if (index !== -1) this.contentTransformCallbacks.splice(index, 1);
         };
     }
 
@@ -2899,7 +2899,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         this.encryptedContentTransformCallbacks.push(transform);
         return () => {
             const index = this.encryptedContentTransformCallbacks.indexOf(transform);
-            if (index) this.encryptedContentTransformCallbacks.splice(index, 1);
+            if (index !== -1) this.encryptedContentTransformCallbacks.splice(index, 1);
         };
     }
 
