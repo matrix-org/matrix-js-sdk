@@ -198,8 +198,8 @@ importers:
         specifier: ^8.0.7
         version: 8.1.5
       '@matrix-org/matrix-sdk-crypto-wasm':
-        specifier: 19.3.0
-        version: 19.3.0
+        specifier: 19.3.1
+        version: 19.3.1
       another-json:
         specifier: ^0.2.0
         version: 0.2.0
@@ -965,8 +965,8 @@ packages:
   '@jridgewell/trace-mapping@0.3.31':
     resolution: {integrity: sha512-zzNR+SdQSDJzc8joaeP8QQoCQr8NuYx2dIIytl1QeBEZHJ9uW6hebsrYgbz8hJwUQao3TWCMtmfV8Nu1twOLAw==}
 
-  '@matrix-org/matrix-sdk-crypto-wasm@19.3.0':
-    resolution: {integrity: sha512-IY/rEh4hjznCYxlD2W8imqZXjBl8vCIsHd0D9rpPtAzEdrAgMS79nFfXMEGBoHs9loxDADDGVDAau5J3+77g+Q==}
+  '@matrix-org/matrix-sdk-crypto-wasm@19.3.1':
+    resolution: {integrity: sha512-642AbUqe8QNccsorXyrylCKIRKQaN70KTEO8Gtgs787Y4ESu40bYNwld6JwTy/yHXEO/b1ErFbziz7naoJ5d3g==}
     engines: {node: '>= 18'}
 
   '@matrix-org/olm@3.2.15':
@@ -3448,7 +3448,7 @@ snapshots:
       '@jridgewell/resolve-uri': 3.1.2
       '@jridgewell/sourcemap-codec': 1.6.0
 
-  '@matrix-org/matrix-sdk-crypto-wasm@19.3.0': {}
+  '@matrix-org/matrix-sdk-crypto-wasm@19.3.1': {}
 
   '@matrix-org/olm@3.2.15': {}
 
