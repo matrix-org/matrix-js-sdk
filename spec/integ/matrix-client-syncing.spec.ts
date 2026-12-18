@@ -38,6 +38,8 @@ import {
     RelationType,
     EventType,
     MatrixEventEvent,
+    Filter,
+    type IStartClientOpts,
 } from "../../src";
 import { ReceiptType } from "../../src/@types/read_receipts";
 import { UNREAD_THREAD_NOTIFICATIONS } from "../../src/@types/sync";
@@ -2464,51 +2466,60 @@ describe("MatrixClient syncing", () => {
         it.todo("should sync when the user explicitly calls joinRoom", () => {});
     });
 
-    describe("syncLeftRooms", () => {
-        beforeEach(async () => {
-            void client!.startClient();
+    const startClientForLeftRooms = async (opts?: IStartClientOpts) => {
+        void client!.startClient(opts);
 
-            await httpBackend!.flushAllExpected();
-            // the /sync call from syncLeftRooms ends up in the request
-            // queue behind the call from the running client; add a response
-            // to flush the client's one out.
-            httpBackend!.when("GET", "/sync").respond(200, {});
+        await httpBackend!.flushAllExpected();
+        // the /sync call from syncLeftRooms ends up in the request
+        // queue behind the call from the running client; add a response
+        // to flush the client's one out.
+        httpBackend!.when("GET", "/sync").respond(200, {});
+    };
+
+    // Runs syncLeftRooms and gives the filter it uploaded, once it has synced with that filter.
+    const leftRoomsFilter = async (): Promise<unknown> => {
+        let uploaded: unknown;
+        httpBackend!
+            .when("POST", "/filter")
+            .check((req) => {
+                uploaded = req.data;
+            })
+            .respond(200, { filter_id: "another_id" });
+
+        const prom = new Promise<void>((resolve) => {
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams.filter).toEqual("another_id");
+                    resolve();
+                })
+                .respond(200, {});
         });
 
-        it("should create and use an appropriate filter", () => {
-            httpBackend!
-                .when("POST", "/filter")
-                .check((req) => {
-                    expect(req.data).toEqual({
-                        room: {
-                            timeline: { limit: 1 },
-                            include_leave: true,
-                        },
-                    });
-                })
-                .respond(200, { filter_id: "another_id" });
+        client!.syncLeftRooms();
 
-            const prom = new Promise<void>((resolve) => {
-                httpBackend!
-                    .when("GET", "/sync")
-                    .check((req) => {
-                        expect(req.queryParams.filter).toEqual("another_id");
-                        resolve();
-                    })
-                    .respond(200, {});
+        // first flush the filter request; this will make syncLeftRooms
+        // make its /sync call
+        await Promise.all([
+            httpBackend!.flush("/filter").then(() => {
+                // flush the syncs
+                return httpBackend!.flushAllExpected();
+            }),
+            prom,
+        ]);
+        return uploaded;
+    };
+
+    describe("syncLeftRooms", () => {
+        beforeEach(() => startClientForLeftRooms());
+
+        it("should create and use an appropriate filter", async () => {
+            expect(await leftRoomsFilter()).toEqual({
+                room: {
+                    timeline: { limit: 1 },
+                    include_leave: true,
+                },
             });
-
-            client!.syncLeftRooms();
-
-            // first flush the filter request; this will make syncLeftRooms
-            // make its /sync call
-            return Promise.all([
-                httpBackend!.flush("/filter").then(() => {
-                    // flush the syncs
-                    return httpBackend!.flushAllExpected();
-                }),
-                prom,
-            ]);
         });
 
         it("should set the back-pagination token on left rooms", () => {
@@ -2601,6 +2612,23 @@ describe("MatrixClient syncing", () => {
                 expect(room.currentState.getStateEvents("m.room.topic", "")?.getContent().topic).toBe(
                     "A new room topic",
                 );
+            });
+        });
+    });
+    describe("syncLeftRooms with rooms the client's filter leaves out", () => {
+        beforeEach(() => {
+            const filter = new Filter(selfUserId);
+            filter.setDefinition({ room: { not_rooms: [roomTwo] } });
+            return startClientForLeftRooms({ filter });
+        });
+
+        it("should leave the same rooms out of the left-rooms filter", async () => {
+            expect(await leftRoomsFilter()).toEqual({
+                room: {
+                    timeline: { limit: 1 },
+                    include_leave: true,
+                    not_rooms: [roomTwo],
+                },
             });
         });
     });
