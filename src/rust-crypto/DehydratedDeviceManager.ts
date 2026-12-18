@@ -191,6 +191,19 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
     }
 
     /**
+     * @returns `true` if the local crypto store holds the dehydration key, `false` otherwise.
+     */
+    public async isKeyCached(): Promise<boolean> {
+        return this.withDehydratedDevices(async (devices) => {
+            const cachedKey = await devices.getDehydratedDeviceKey();
+            const hasKeyCached = cachedKey !== undefined;
+            // Don't keep the key around for any longer than we need.
+            cachedKey?.free();
+            return hasKeyCached;
+        });
+    }
+
+    /**
      * Reset the dehydration key.
      *
      * Creates a new key, stores it in secret storage, and pushes it to our

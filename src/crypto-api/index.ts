@@ -733,6 +733,12 @@ export interface CryptoApi {
      */
     getNextScheduledDehydration(): Date | null;
 
+    /**
+     * @returns A promise that resolves to `true` if the dehydration key is
+     * cached locally, `false` otherwise.
+     */
+    isDehydrationKeyCached(): Promise<boolean>;
+
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     //
     // Import/export of secret keys

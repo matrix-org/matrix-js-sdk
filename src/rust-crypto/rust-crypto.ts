@@ -1541,6 +1541,13 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
     }
 
     /**
+     * Implementation of {@link CryptoApi#isDehydrationKeyCached}.
+     */
+    public isDehydrationKeyCached(): Promise<boolean> {
+        return this.dehydratedDeviceManager.isKeyCached();
+    }
+
+    /**
      * Implementation of {@link CryptoApi#importSecretsBundle}.
      */
     public async importSecretsBundle(
