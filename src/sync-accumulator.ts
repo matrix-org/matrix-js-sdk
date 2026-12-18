@@ -24,7 +24,9 @@ import {
     isValidStickyDuration,
     isValidStickyTtl,
     MAX_STICKY_DURATION_MS,
+    redactEventJson,
     type IContent,
+    type IEvent,
     type IUnsigned,
 } from "./models/event.ts";
 import { type IRoomSummary } from "./models/room-summary.ts";
@@ -318,6 +320,20 @@ function untagEvent<T extends TaggedEvent>(event: T, now: number): T {
         copy.unsigned.msc4354_sticky_duration_ttl_ms = Math.max(0, event._stickyExpiresTs - now);
     }
     return copy;
+}
+
+/**
+ * Redacts a stored event the way the server does, keeping its local timestamp so that its age stays right.
+ *
+ * @returns A redacted copy of the event.
+ */
+function redactStoredEvent(event: TaggedEvent, redactionEvent: TaggedEvent, now: number): TaggedEvent {
+    const redacted: TaggedEvent = deepCopy(event);
+    redactEventJson(redacted, untagEvent(redactionEvent, now) as IEvent);
+    if (event._localTs !== undefined) {
+        redacted._localTs = event._localTs;
+    }
+    return redacted;
 }
 
 /**
@@ -648,7 +664,7 @@ export class SyncAccumulator {
         // Sticky events also arrive in the timeline. Track them alongside the sticky section so that
         // they survive the timeline being reset or pruned.
         const newStickyEvents: Array<(IStickyEvent | IStickyStateEvent) & EventTags> = [];
-        const redactedEventIds = new Set<string>();
+        const redactionsByRedactedId = new Map<string, TaggedEvent>();
         data.timeline?.events?.forEach((e, index) => {
             if (!data["state_after"]) {
                 // this nops if 'e' isn't a state event
@@ -665,9 +681,20 @@ export class SyncAccumulator {
                 newStickyEvents.push(event);
             }
             if (event.type === EventType.RoomRedaction && event.redacts) {
-                redactedEventIds.add(event.redacts);
+                redactionsByRedactedId.set(event.redacts, event);
             }
         });
+
+        // Store redacted events as the server now serves them. A redacted thread reply stored with its thread relation
+        // goes back into its thread on the next start, whereas the redaction moved it to the main timeline.
+        if (redactionsByRedactedId.size) {
+            for (const entry of currentData._timeline) {
+                const redaction = redactionsByRedactedId.get(entry.event.event_id);
+                if (redaction) {
+                    entry.event = redactStoredEvent(entry.event, redaction, now);
+                }
+            }
+        }
         data.msc4354_sticky?.events?.forEach((e) => {
             // Skip malformed events so that the cache agrees with MatrixEvent on what is sticky.
             if (!isStickyEvent(e)) return;
@@ -688,7 +715,7 @@ export class SyncAccumulator {
         // Prune out any events in our stores that have since expired or been redacted. We do this after inserting
         // so that events loaded from the database which expired whilst we were offline get dropped, too.
         currentData._stickyEvents = currentData._stickyEvents.filter(
-            ({ event, expiresTs }) => expiresTs > now && !redactedEventIds.has(event.event_id),
+            ({ event, expiresTs }) => expiresTs > now && !redactionsByRedactedId.has(event.event_id),
         );
 
         // attempt to prune the timeline by jumping between events which have
