@@ -91,6 +91,7 @@ describe("Device dehydration", () => {
         );
         await crypto.startDehydration();
 
+        await expect(crypto.isDehydrationKeyCached()).resolves.toEqual(true);
         expect(dehydrationCount).toEqual(1);
         expect(creationEventCounter.counter).toEqual(1);
         expect(dehydrationKeyCachedEventCounter.counter).toEqual(1);
