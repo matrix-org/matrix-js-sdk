@@ -727,6 +727,12 @@ export interface CryptoApi {
      */
     startDehydration(opts?: StartDehydrationOpts | boolean): Promise<void>;
 
+    /**
+     * @returns The timestamp of the next scheduled dehydration, or `null` if no
+     * dehydration has been scheduled.
+     */
+    getNextScheduledDehydration(): Date | null;
+
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     //
     // Import/export of secret keys
