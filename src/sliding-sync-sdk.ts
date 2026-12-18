@@ -591,6 +591,7 @@ export class SlidingSyncSdk {
         const { timelineSupport } = this.client;
         const room = new Room(roomId, this.client, this.client.getUserId()!, {
             lazyLoadMembers: this.opts.lazyLoadMembers,
+            lazyLoadThreads: this.opts.lazyLoadThreads,
             pendingEventOrdering: this.opts.pendingEventOrdering,
             timelineSupport,
         });

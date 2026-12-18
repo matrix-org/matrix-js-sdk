@@ -50,6 +50,8 @@ interface IThreadOpts {
     client: MatrixClient;
     pendingEventOrdering?: PendingEventOrdering;
     receipts?: CachedReceiptStructure[];
+    /** See the `lazyLoadThreads` client option. */
+    lazyLoad?: boolean;
 }
 
 export enum FeatureSupport {
@@ -154,6 +156,18 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
      */
     public initialEventsFetched = !Thread.hasServerSideSupport;
     private initalEventFetchProm: Promise<boolean> | undefined;
+
+    /**
+     * Whether {@link fetchInitialEvents} was called. Always true unless the client was started with
+     * the `lazyLoadThreads` client option.
+     */
+    private _initialEventsRequested: boolean;
+
+    /**
+     * Whether the thread summary bundled with the root event was applied while the initial events
+     * of a lazily loaded thread were not requested yet.
+     */
+    private lazySummaryRead = false;
     private preInitEventTargets = new Map<string, MatrixEvent>();
     private preInitObserverState = { active: true };
 
@@ -182,6 +196,7 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
         this.room = opts.room;
         this.client = opts.client;
         this.pendingEventOrdering = opts.pendingEventOrdering ?? PendingEventOrdering.Chronological;
+        this._initialEventsRequested = !opts.lazyLoad;
         this.timelineSet = new EventTimelineSet(
             this.room,
             {
@@ -208,7 +223,11 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
 
         // even if this thread is thought to be originating from this client, we initialise it as we may be in a
         // gappy sync and a thread around this event may already exist.
-        this.updateThreadMetadata();
+        // A lazily loaded thread reads the summary of the root event once its first events were added (see
+        // addEvents), so that replies that arrive together with the root event are not counted twice.
+        if (!this.isLazy) {
+            this.updateThreadMetadata();
+        }
         this.setEventMetadata(this.rootEvent);
     }
 
@@ -379,7 +398,7 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
 
     public addEvents(events: MatrixEvent[], toStartOfTimeline: boolean): void {
         events.forEach((ev) => this.addEvent(ev, toStartOfTimeline, false));
-        this.updateThreadMetadata();
+        this.updateThreadMetadata(true);
     }
 
     /**
@@ -676,8 +695,55 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
         await this.processRootEvent();
     }
 
-    private async updateThreadMetadata(): Promise<void> {
+    /**
+     * Whether this thread waits for {@link fetchInitialEvents} before it asks the server for its events.
+     */
+    private get isLazy(): boolean {
+        return !this._initialEventsRequested && !!Thread.hasServerSideSupport;
+    }
+
+    /**
+     * Whether {@link fetchInitialEvents} was called for this thread. Always true unless the client was started
+     * with the `lazyLoadThreads` client option.
+     */
+    public get initialEventsRequested(): boolean {
+        return this._initialEventsRequested;
+    }
+
+    /**
+     * Fetch the root event and the latest replies of the thread, if that did not happen yet.
+     *
+     * Threads of a client started with the `lazyLoadThreads` client option do not do this by themselves.
+     * Until it is called, the reply count, the latest reply and the participation of the current user come from the
+     * summary that the server bundles with the root event.
+     *
+     * Resolves once the thread has been updated. If the request for the latest replies fails, the error is logged and
+     * {@link initialEventsFetched} stays false; the next call, or the next event added to the thread, fetches again.
+     * Calls that overlap share one fetch.
+     */
+    public async fetchInitialEvents(): Promise<void> {
+        this._initialEventsRequested = true;
+        await this.updateThreadMetadata();
+    }
+
+    /**
+     * @param readLazySummary - for a thread that was not asked to fetch its events yet: apply the summary of the root
+     * event (reply count, latest reply) if that did not happen yet. Done once, after the events of a sync response or
+     * a thread list were added: the server counted the replies that came with the root event, and later replies are not
+     * part of the summary.
+     */
+    private async updateThreadMetadata(readLazySummary = false): Promise<void> {
         this.updatePendingReplyCount();
+
+        if (this.isLazy) {
+            // Do not fetch the root event and the replies.
+            if (readLazySummary && !this.lazySummaryRead && this.getRootEventBundledRelationship()) {
+                this.lazySummaryRead = true;
+                await this.processRootEvent();
+            }
+            this.emit(ThreadEvent.Update, this);
+            return;
+        }
 
         if (!this.processRootEventPromise) {
             // We only want to do this once otherwise we end up rolling back to the last unsigned summary we have for the thread
@@ -687,7 +753,9 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
 
         if (!this.initialEventsFetched) {
             if (this.initalEventFetchProm) {
-                await this.initalEventFetchProm;
+                // Another call is fetching. If that fails, it logs the error and resets the state, the next call
+                // starts over.
+                await this.initalEventFetchProm.catch(() => {});
             } else {
                 // fetch initial events to allow proper pagination
                 try {
@@ -728,6 +796,10 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
                 } catch (e) {
                     logger.error("Failed to load start of newly created thread: ", e);
                     this.initialEventsFetched = false;
+                    // Forget the failed attempt, so that the next call fetches root event and replies again instead
+                    // of awaiting the rejected promise of this one.
+                    this.initalEventFetchProm = undefined;
+                    this.processRootEventPromise = undefined;
                 }
             }
         }

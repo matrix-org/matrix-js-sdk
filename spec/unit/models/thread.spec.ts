@@ -28,6 +28,7 @@ import { Feature, ServerSupport } from "../../../src/feature";
 import { eventMapperFor } from "../../../src/event-mapper";
 import { sleep } from "../../../src/utils.ts";
 import { TimelineWindow } from "../../../src/timeline-window";
+import { _createAndReEmitRoom } from "../../../src/sync";
 
 describe("Thread", () => {
     describe("constructor", () => {
@@ -1211,6 +1212,182 @@ describe("Thread", () => {
                     Thread.setServerSideSupport(prevSupport);
                 }
             });
+        });
+    });
+
+    describe("lazy loading", () => {
+        const myUserId = "@alice:example.org";
+        let previousSupport: FeatureSupport;
+        let previousListSupport: FeatureSupport;
+        let client: MatrixClient;
+        let room: Room;
+
+        function mkRoom(lazyLoadThreads: boolean): Room {
+            const room = new Room("!room:z", client, myUserId, {
+                pendingEventOrdering: PendingEventOrdering.Detached,
+                lazyLoadThreads,
+            });
+            vi.spyOn(client, "getRoom").mockReturnValue(room);
+            return room;
+        }
+
+        beforeEach(() => {
+            previousSupport = Thread.hasServerSideSupport;
+            previousListSupport = Thread.hasServerSideListSupport;
+            Thread.setServerSideSupport(FeatureSupport.Stable);
+            Thread.setServerSideListSupport(FeatureSupport.Stable);
+            const testClient = new TestClient(myUserId, "DEVICE", "ACCESS_TOKEN", undefined, {
+                timelineSupport: false,
+            });
+            client = testClient.client;
+            client.supportsThreads = vi.fn().mockReturnValue(true);
+            room = mkRoom(true);
+        });
+
+        afterEach(() => {
+            Thread.setServerSideSupport(previousSupport);
+            Thread.setServerSideListSupport(previousListSupport);
+        });
+
+        function mkReply(root: MatrixEvent, msg = "Reply"): MatrixEvent {
+            return mkMessage({
+                room: room.roomId,
+                user: myUserId,
+                msg,
+                relatesTo: { rel_type: THREAD_RELATION_TYPE.name, event_id: root.getId()! },
+                event: true,
+            });
+        }
+
+        /** A thread root with the summary that the server bundles with it. */
+        function mkRootWithSummary(count: number, latest?: (root: MatrixEvent) => MatrixEvent): MatrixEvent {
+            const root = mkMessage({ room: room.roomId, user: myUserId, msg: "Root", event: true });
+            root.setUnsigned({
+                "m.relations": {
+                    [THREAD_RELATION_TYPE.name]: {
+                        count,
+                        current_user_participated: true,
+                        latest_event: (latest?.(root) ?? mkReply(root, "Latest reply")).event,
+                    },
+                },
+            });
+            return root;
+        }
+
+        it("makes no request for the threads that a thread list names", async () => {
+            const roots = [3, 5, 8, 13].map((count) => mkRootWithSummary(count));
+            vi.spyOn(client, "createThreadListMessagesRequest").mockResolvedValue({
+                chunk: roots.map((root) => root.event as any),
+                state: [],
+            });
+            await room.createThreadsTimelineSets();
+            // every request of the client goes through here: only the thread lists above are mocked
+            const request = vi.spyOn(client.http, "authedRequest").mockRejectedValue(new Error("unexpected request"));
+
+            await room.fetchRoomThreads();
+            await sleep(0);
+
+            expect(request).not.toHaveBeenCalled();
+            expect(room.getThreads().map((thread) => thread.length)).toEqual(expect.arrayContaining([3, 5, 8, 13]));
+            for (const root of roots) {
+                const thread = room.getThread(root.getId()!)!;
+                expect(thread.initialEventsRequested).toBe(false);
+                expect(thread.initialEventsFetched).toBe(false);
+                expect(thread.replyToEvent?.getContent().body).toBe("Latest reply");
+                expect(thread.hasCurrentUserParticipated).toBe(true);
+            }
+        });
+
+        it("counts replies that arrive together with the root event once", async () => {
+            let reply1: MatrixEvent | undefined;
+            let reply2: MatrixEvent | undefined;
+            const root = mkRootWithSummary(2, (root) => {
+                reply1 = mkReply(root, "One");
+                reply2 = mkReply(root, "Two");
+                return reply2;
+            });
+            const request = vi.spyOn(client.http, "authedRequest").mockRejectedValue(new Error("unexpected request"));
+
+            const thread = room.createThread(root.getId()!, root, [reply1!, reply2!], false);
+            await sleep(0);
+            expect(thread).toHaveLength(2);
+
+            // replies that sync delivers later are not part of the summary
+            thread.addEvents([mkReply(root, "Three")], false);
+            await sleep(0);
+            expect(thread).toHaveLength(3);
+            expect(request).not.toHaveBeenCalled();
+        });
+
+        it("fetches the root event and the latest replies once fetchInitialEvents is called", async () => {
+            const root = mkRootWithSummary(2);
+            const fetchRoomEvent = vi.spyOn(client, "fetchRoomEvent").mockResolvedValue(root.event);
+            const paginate = vi.spyOn(client, "paginateEventTimeline").mockResolvedValue(true);
+
+            const thread = room.createThread(root.getId()!, root, [], false);
+            await sleep(0);
+            expect(fetchRoomEvent).not.toHaveBeenCalled();
+            expect(paginate).not.toHaveBeenCalled();
+
+            await Promise.all([thread.fetchInitialEvents(), thread.fetchInitialEvents()]);
+
+            expect(thread.initialEventsRequested).toBe(true);
+            expect(thread.initialEventsFetched).toBe(true);
+            expect(fetchRoomEvent).toHaveBeenCalledTimes(1);
+            expect(paginate).toHaveBeenCalledTimes(1);
+            expect(thread).toHaveLength(2);
+        });
+
+        it("fetches again when fetchInitialEvents is called after a failed fetch", async () => {
+            const root = mkRootWithSummary(2);
+            const fetchRoomEvent = vi.spyOn(client, "fetchRoomEvent").mockResolvedValue(root.event);
+            const paginate = vi
+                .spyOn(client, "paginateEventTimeline")
+                .mockRejectedValueOnce(new Error("network down"))
+                .mockResolvedValue(true);
+
+            const thread = room.createThread(root.getId()!, root, [], false);
+            await sleep(0);
+
+            // calls that overlap share the failed fetch, none of them rejects
+            await Promise.all([thread.fetchInitialEvents(), thread.fetchInitialEvents()]);
+            expect(thread.initialEventsFetched).toBe(false);
+            expect(paginate).toHaveBeenCalledTimes(1);
+
+            await thread.fetchInitialEvents();
+            expect(thread.initialEventsFetched).toBe(true);
+            expect(fetchRoomEvent).toHaveBeenCalledTimes(2);
+            expect(paginate).toHaveBeenCalledTimes(2);
+
+            // loaded: a further call fetches nothing
+            await thread.fetchInitialEvents();
+            expect(paginate).toHaveBeenCalledTimes(2);
+        });
+
+        it("is switched on by the client option when sync creates the room", () => {
+            const syncRoom = _createAndReEmitRoom(client, "!sync:z", { lazyLoadThreads: true });
+            const root = mkRootWithSummary(2);
+            expect(syncRoom.createThread(root.getId()!, root, [], false).initialEventsRequested).toBe(false);
+
+            const defaultRoom = _createAndReEmitRoom(client, "!default:z", {});
+            const otherRoot = mkRootWithSummary(2);
+            expect(defaultRoom.createThread(otherRoot.getId()!, otherRoot, [], false).initialEventsRequested).toBe(
+                true,
+            );
+        });
+
+        it("fetches by itself when the client is not set to load threads lazily", async () => {
+            room = mkRoom(false);
+            const root = mkRootWithSummary(2);
+            const fetchRoomEvent = vi.spyOn(client, "fetchRoomEvent").mockResolvedValue(root.event);
+            const paginate = vi.spyOn(client, "paginateEventTimeline").mockResolvedValue(true);
+
+            const thread = room.createThread(root.getId()!, root, [], false);
+            await sleep(0);
+
+            expect(thread.initialEventsRequested).toBe(true);
+            expect(fetchRoomEvent).toHaveBeenCalledTimes(1);
+            expect(paginate).toHaveBeenCalledTimes(1);
         });
     });
 
