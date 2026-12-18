@@ -67,6 +67,26 @@ export class RelationsContainer {
     }
 
     /**
+     * Find an aggregated child relation event by its event ID.
+     *
+     * @param eventId - The ID of the child relation event to look up.
+     * @returns The matching child event, or undefined if not found.
+     */
+    public findChildEventById(eventId: string): MatrixEvent | undefined {
+        for (const relationsByRelType of this.relations.values()) {
+            for (const relationsByEventType of relationsByRelType.values()) {
+                for (const relations of relationsByEventType.values()) {
+                    const match = relations.getRelations().find((event) => event.getId() === eventId);
+                    if (match) {
+                        return match;
+                    }
+                }
+            }
+        }
+        return undefined;
+    }
+
+    /**
      * Set an event as the target event if any Relations exist for it already.
      * Child events can point to other child events as their parent, so this method may be
      * called for events which are also logically child events.
