@@ -510,17 +510,14 @@ export class MatrixRTCSession extends TypedEventEmitter<
             | "sendEvent"
             | "sendStateEvent"
             | "_unstable_sendDelayedStateEvent"
-            | "_unstable_updateDelayedEvent"
             | "_unstable_cancelScheduledDelayedEvent"
             | "_unstable_restartScheduledDelayedEvent"
             | "_unstable_sendScheduledDelayedEvent"
             | "_unstable_sendStickyEvent"
             | "_unstable_sendStickyDelayedEvent"
-            | "cancelPendingEvent"
             | "encryptAndSendToDevice"
             | "off"
             | "on"
-            | "decryptEventIfNeeded"
         >,
         private roomSubset: Pick<
             Room,
