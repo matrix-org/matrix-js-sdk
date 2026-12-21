@@ -192,6 +192,78 @@ describe("Upload keys to backup", () => {
         expect(mockOlmMachine.saveBackupDecryptionKey).toHaveBeenCalledWith(expect.anything(), "42");
     });
 
+    it("should ignore a backup check that started before setupKeyBackup created a backup", async () => {
+        // Backup upload is only enabled once setupKeyBackup enables it
+        let backupEnabled = false;
+        mockOlmMachine.isBackupEnabled.mockImplementation(async () => backupEnabled);
+        mockOlmMachine.enableBackupV1.mockImplementation(async () => {
+            backupEnabled = true;
+        });
+
+        // setupKeyBackup's lookup of existing backups finds none
+        fetchMock.getOnce("path:/_matrix/client/v3/room_keys/version", {
+            status: 404,
+            body: { errcode: "M_NOT_FOUND" },
+        });
+        // The check's lookup is answered only after the backup has been created, with the answer from before
+        const checkResponse = Promise.withResolvers<object>();
+        const checkStarted = Promise.withResolvers<void>();
+        fetchMock.get("path:/_matrix/client/v3/room_keys/version", () => {
+            checkStarted.resolve();
+            return checkResponse.promise;
+        });
+        fetchMock.post("path:/_matrix/client/v3/room_keys/version", { version: "42" });
+
+        // Start the check while setupKeyBackup is under way, as happens when our identity changes at the same time
+        let check: Promise<unknown> | undefined;
+        await rustBackupManager.setupKeyBackup(async () => {
+            check = rustBackupManager.checkKeyBackupAndEnable(true);
+            await checkStarted.promise;
+        });
+        checkResponse.resolve({ status: 404, body: { errcode: "M_NOT_FOUND" } });
+        await expect(check).resolves.toBeNull();
+
+        expect((await rustBackupManager.getServerBackupInfo())?.version).toEqual("42");
+        expect(await rustBackupManager.getActiveBackupVersion()).toEqual("42");
+        expect(mockOlmMachine.disableBackup).not.toHaveBeenCalled();
+    });
+
+    it("should ignore a backup check that started before the backup was deleted", async () => {
+        let backupEnabled = false;
+        mockOlmMachine.isBackupEnabled.mockImplementation(async () => backupEnabled);
+        mockOlmMachine.enableBackupV1.mockImplementation(async () => {
+            backupEnabled = true;
+        });
+        mockOlmMachine.disableBackup.mockImplementation(async () => {
+            backupEnabled = false;
+        });
+
+        // An initial check enables the existing backup
+        fetchMock.getOnce("path:/_matrix/client/v3/room_keys/version", testData.SIGNED_BACKUP_DATA);
+        await rustBackupManager.checkKeyBackupAndEnable(true);
+        expect(await rustBackupManager.getActiveBackupVersion()).toEqual(testData.SIGNED_BACKUP_DATA.version);
+
+        // A second check is answered only after the backup has been deleted, with the answer from before
+        const checkResponse = Promise.withResolvers<KeyBackupInfo>();
+        const checkStarted = Promise.withResolvers<void>();
+        fetchMock.getOnce("path:/_matrix/client/v3/room_keys/version", () => {
+            checkStarted.resolve();
+            return checkResponse.promise;
+        });
+        fetchMock.delete("express:/_matrix/client/v3/room_keys/version/:version", {});
+
+        const check = rustBackupManager.checkKeyBackupAndEnable(true);
+        await checkStarted.promise;
+        await rustBackupManager.deleteKeyBackupVersion(testData.SIGNED_BACKUP_DATA.version);
+        checkResponse.resolve(testData.SIGNED_BACKUP_DATA);
+        await expect(check).resolves.toBeNull();
+
+        // The deleted backup must not be cached or re-enabled
+        expect(await rustBackupManager.getServerBackupInfo()).toBeNull();
+        expect(await rustBackupManager.getActiveBackupVersion()).toBeNull();
+        expect(mockOlmMachine.enableBackupV1).toHaveBeenCalledTimes(1);
+    });
+
     it("should reject backup check and abort setupKeyBackup if stopped while checking", async () => {
         const res = Promise.withResolvers<KeyBackupInfo>();
         const started = Promise.withResolvers<void>();
