@@ -14,9 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import type HttpBackend from "matrix-mock-request";
+import type HttpBackend from "../test-utils/HttpBackend";
 import * as utils from "../test-utils/test-utils";
-import { type IStoredClientOpts, MatrixClient } from "../../src/client";
+import { type IPublicRoomsChunkRoom, type IStoredClientOpts, MatrixClient } from "../../src/client";
 import { MatrixEvent } from "../../src/models/event";
 import {
     Filter,
@@ -133,7 +133,9 @@ describe("MatrixClient", function () {
                 function (error) {
                     expect(error.httpStatus).toEqual(400);
                     expect(error.errcode).toEqual("M_SNAFU");
-                    expect(error.message).toEqual("MatrixError: [400] broken");
+                    expect(error.message).toEqual(
+                        "MatrixError: [400] broken (http://alice.localhost.test.server/_matrix/media/v3/upload?filename=hi.txt)",
+                    );
                 },
             );
 
@@ -1418,6 +1420,20 @@ describe("MatrixClient", function () {
             client.publicRooms({ filter: { generic_search_term: "foobar" } });
             return httpBackend.flushAllExpected();
         });
+
+        it("should return knock_restricted rooms", async () => {
+            const room: IPublicRoomsChunkRoom = {
+                room_id: "!room:example.org",
+                world_readable: false,
+                guest_can_join: false,
+                num_joined_members: 1,
+                join_rule: JoinRule.KnockRestricted,
+            };
+            httpBackend.when("GET", "/publicRooms").respond(200, { chunk: [room] });
+
+            const [res] = await Promise.all([client.publicRooms({}), httpBackend.flushAllExpected()]);
+            expect(res.chunk[0].join_rule).toBe(JoinRule.KnockRestricted);
+        });
     });
 
     describe("login", () => {
@@ -1550,7 +1566,9 @@ describe("MatrixClient", function () {
 
             const prom = client.setPowerLevel("!room_id:server", userId, 42);
             await Promise.all([
-                expect(prom).rejects.toMatchInlineSnapshot(`[ERR_DERP: MatrixError: [500] Unknown message]`),
+                expect(prom).rejects.toMatchInlineSnapshot(
+                    `[ERR_DERP: MatrixError: [500] Unknown message (http://alice.localhost.test.server/_matrix/client/v3/rooms/!room_id%3Aserver/state/m.room.power_levels/)]`,
+                ),
                 httpBackend.flushAllExpected(),
             ]);
         });
@@ -1865,7 +1883,9 @@ describe("MatrixClient", function () {
                 function (error) {
                     expect(error.httpStatus).toEqual(errorUnrecogStatus);
                     expect(error.errcode).toEqual(errorUnrecogBody.errcode);
-                    expect(error.message).toEqual(`MatrixError: [${errorUnrecogStatus}] ${errorUnrecogBody.error}`);
+                    expect(error.message).toEqual(
+                        `MatrixError: [${errorUnrecogStatus}] ${errorUnrecogBody.error} (http://alice.localhost.test.server/_matrix/client/unstable/im.nheko.summary/summary/!foo%3Abar)`,
+                    );
                 },
             );
 
@@ -1884,7 +1904,9 @@ describe("MatrixClient", function () {
                 function (error) {
                     expect(error.httpStatus).toEqual(errorBadreqStatus);
                     expect(error.errcode).toEqual(errorBadreqBody.errcode);
-                    expect(error.message).toEqual(`MatrixError: [${errorBadreqStatus}] ${errorBadreqBody.error}`);
+                    expect(error.message).toEqual(
+                        `MatrixError: [${errorBadreqStatus}] ${errorBadreqBody.error} (http://alice.localhost.test.server/_matrix/client/v1/room_summary/notAroom)`,
+                    );
                 },
             );
 
@@ -1920,7 +1942,7 @@ describe("MatrixClient", function () {
             const roomId = "!roomId:server";
             const client = new MatrixClient({
                 baseUrl: "http://localhost",
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+                fetchFn: httpBackend.fetchFn,
             });
             client.pushRules = {
                 global: {

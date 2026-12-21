@@ -29,6 +29,7 @@ import {
 } from "../../src";
 import { mockClientMethodsUser } from "../test-utils/client";
 import { logger } from "../../src/logger.ts";
+import { MAX_GLOB_PATTERN_LENGTH } from "../../src/utils.ts";
 
 const msc3914RoomCallRule: IPushRule = {
     rule_id: ".org.matrix.msc3914.rule.room.call",
@@ -274,6 +275,20 @@ describe("NotificationService", function () {
         expect(actions.tweaks.highlight).toEqual(true);
     });
 
+    it("should match a single character with the ? wildcard", function () {
+        const rule: IPushRule = {
+            rule_id: "rule1",
+            actions: [],
+            conditions: [{ kind: ConditionKind.EventMatch, key: "content.body", pattern: "h?llo" }],
+            default: false,
+            enabled: true,
+        };
+        testEvent.event.content!.body = "hello there";
+        expect(pushProcessor.ruleMatchesEvent(rule, testEvent)).toBe(true);
+        testEvent.event.content!.body = "hllo there";
+        expect(pushProcessor.ruleMatchesEvent(rule, testEvent)).toBe(false);
+    });
+
     it("should not bing on room server ACL changes", function () {
         testEvent = utils.mkEvent({
             type: EventType.RoomServerAcl,
@@ -298,6 +313,51 @@ describe("NotificationService", function () {
         testEvent.event.content!.body = { foo: "bar" };
         const actions = pushProcessor.actionsForEvent(testEvent);
         expect(actions.tweaks.highlight).toEqual(false);
+    });
+
+    describe("event_match glob patterns", () => {
+        const matches = (key: string, pattern: string, value: string): boolean => {
+            const event = utils.mkEvent({
+                type: "m.room.message",
+                room: testRoomId,
+                user: "@alfred:localhost",
+                event: true,
+                content: {
+                    body: key === "content.body" ? value : "",
+                    msgtype: "m.text",
+                    value: key === "content.value" ? value : undefined,
+                },
+            });
+
+            return pushProcessor.ruleMatchesEvent(
+                {
+                    rule_id: "glob-rule",
+                    actions: [],
+                    conditions: [{ kind: ConditionKind.EventMatch, key, pattern }],
+                    default: false,
+                    enabled: true,
+                },
+                event,
+            );
+        };
+
+        it.each([
+            ["requires word boundaries in a message body", "content.body", "he", "the", false],
+            ["accepts word boundaries in a message body", "content.body", "he", "the he!", true],
+            ["does not substring-match a non-body property", "content.value", "foo", "prefix foo suffix", false],
+        ])("%s", (_, key, pattern, value, expected) => {
+            expect(matches(key, pattern, value)).toBe(expected);
+        });
+
+        it("does not evaluate an over-long pattern", () => {
+            const overLongPattern = "a".repeat(MAX_GLOB_PATTERN_LENGTH + 1);
+            expect(matches("content.body", overLongPattern, overLongPattern)).toBe(false);
+        });
+
+        it("handles an alternating-wildcard near-match without regex backtracking", () => {
+            const pattern = "a*".repeat(20) + "b";
+            expect(matches("content.body", pattern, "a".repeat(48) + "c")).toBe(false);
+        });
     });
 
     it("a rule with no conditions matches every event.", function () {
@@ -863,7 +923,7 @@ describe("rewriteDefaultRules", () => {
             ".m.rule.room_one_to_one",
             ".m.rule.is_room_mention",
             ".m.rule.reaction",
-            ".org.matrix.msc3786.rule.room.server_acl",
+            ".m.rule.room.server_acl",
         ]);
         expect(pushRules.global.underride?.map((r) => r.rule_id)).toEqual([
             "user-defined",
@@ -871,6 +931,79 @@ describe("rewriteDefaultRules", () => {
             // Assert that unknown default rules are maintained
             ".m.rule.fallback",
         ]);
+    });
+
+    it("should not duplicate the server ACL rule when the server provides it", () => {
+        const serverAclRule: IPushRule = {
+            rule_id: ".m.rule.room.server_acl",
+            default: true,
+            enabled: true,
+            conditions: [
+                { kind: ConditionKind.EventMatch, key: "type", pattern: "m.room.server_acl" },
+                { kind: ConditionKind.EventMatch, key: "state_key", pattern: "" },
+            ],
+            actions: [],
+        };
+        const pushRules = PushProcessor.rewriteDefaultRules(logger, {
+            device: {},
+            global: {
+                content: [],
+                override: [serverAclRule],
+                room: [],
+                sender: [],
+                underride: [],
+            },
+        });
+
+        expect(pushRules.global.override?.filter((r) => r.rule_id.endsWith("server_acl"))).toEqual([serverAclRule]);
+    });
+
+    describe("with a server which sends the server ACL rule under its unstable ID", () => {
+        const unstableServerAclRule: IPushRule = {
+            rule_id: ".org.matrix.msc3786.rule.room.server_acl",
+            default: true,
+            // as a user who wants to be notified of ACL changes would set it
+            enabled: false,
+            conditions: [
+                { kind: ConditionKind.EventMatch, key: "type", pattern: "m.room.server_acl" },
+                { kind: ConditionKind.EventMatch, key: "state_key", pattern: "" },
+            ],
+            actions: [],
+        };
+
+        function overrideRuleIds(override: IPushRule[]): string[] {
+            const pushRules = PushProcessor.rewriteDefaultRules(logger, {
+                device: {},
+                global: { content: [], override, room: [], sender: [], underride: [] },
+            });
+            return pushRules.global.override!.map((r) => r.rule_id);
+        }
+
+        it("keeps it in place of the stable rule, rather than adding the stable rule too", () => {
+            const pushRules = PushProcessor.rewriteDefaultRules(logger, {
+                device: {},
+                global: { content: [], override: [unstableServerAclRule], room: [], sender: [], underride: [] },
+            });
+
+            const ruleIds = pushRules.global.override!.map((r) => r.rule_id);
+            expect(ruleIds.filter((id) => id.endsWith("server_acl"))).toEqual([unstableServerAclRule.rule_id]);
+            expect(ruleIds.indexOf(unstableServerAclRule.rule_id)).toBeGreaterThan(ruleIds.indexOf(".m.rule.reaction"));
+            // so that the user's choice to disable it stands
+            expect(pushRules.global.override!.find((r) => r.rule_id === unstableServerAclRule.rule_id)!.enabled).toBe(
+                false,
+            );
+        });
+
+        it("adds no further rule if it sends the stable rule as well", () => {
+            const stableServerAclRule = { ...unstableServerAclRule, rule_id: ".m.rule.room.server_acl" };
+
+            expect(overrideRuleIds([stableServerAclRule, unstableServerAclRule])).toEqual([
+                ".m.rule.is_room_mention",
+                ".m.rule.reaction",
+                ".m.rule.room.server_acl",
+                ".org.matrix.msc3786.rule.room.server_acl",
+            ]);
+        });
     });
 
     it("should add missing msc3914 rule in correct place", () => {

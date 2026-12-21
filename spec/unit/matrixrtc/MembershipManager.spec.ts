@@ -42,7 +42,7 @@ import {
     type MockClient,
 } from "./mocks.ts";
 import { MembershipManager, StickyEventMembershipManager } from "../../../src/matrixrtc/MembershipManager.ts";
-import { type SessionMembershipData } from "../../../src/matrixrtc/membershipData/index.ts";
+import { type RtcMembershipData, type SessionMembershipData } from "../../../src/matrixrtc/membershipData/index.ts";
 
 /**
  * Create a promise that will resolve once a mocked method is called.
@@ -199,6 +199,20 @@ describe("MembershipManager", () => {
                 await testSendMembershipEvent(customCallSession, customCallSession.id);
             });
 
+            it("publishes LiveKit transports under the livekit type only", async () => {
+                const otherTransport = { type: "org.example.transport", foo: "bar" };
+                new MembershipManager(undefined, room, client, callSession).join([
+                    { type: "m.livekit", url: "wss://sfu.example.org" },
+                    otherTransport,
+                ]);
+                await waitForMockCall(client.sendStateEvent, Promise.resolve({ event_id: "id" }));
+                const eventContent = vi.mocked(client.sendStateEvent).mock.calls[0][2] as SessionMembershipData;
+                expect(eventContent.foci_preferred).toStrictEqual([
+                    { type: "livekit", url: "wss://sfu.example.org" },
+                    otherTransport,
+                ]);
+            });
+
             it("does not send capabilities if none are configured", async () => {
                 const memberManager = new MembershipManager({}, room, client, callSession);
                 memberManager.join([focus], undefined);
@@ -257,120 +271,110 @@ describe("MembershipManager", () => {
                 expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(2);
             });
 
-            describe("does not prefix the state key with _ for rooms that support user-owned state events", () => {
-                async function testJoin(useOwnedStateEvents: boolean): Promise<void> {
-                    // TODO: this test does quiet a bit. Its more a like a test story summarizing to:
-                    // - send delay with too long timeout and get server error (test delayedEventTimeout gets overwritten)
-                    // - run into rate limit for sending delayed event
-                    // - run into rate limit when setting membership state.
-                    if (useOwnedStateEvents) {
-                        room.getVersion = vi.fn().mockReturnValue("org.matrix.msc3757.default");
-                    }
-                    const restartScheduledDelayedEvent = waitForMockCall(client._unstable_restartScheduledDelayedEvent);
-                    const sentDelayedState = waitForMockCall(
-                        client._unstable_sendDelayedStateEvent,
-                        Promise.resolve({
-                            delay_id: "id",
-                        }),
-                    );
+            it("sends a membership event after rate limits during delayed event setup when joining a call", async () => {
+                // TODO: this test does quiet a bit. Its more a like a test story summarizing to:
+                // - send delay with too long timeout and get server error (test delayedEventTimeout gets overwritten)
+                // - run into rate limit for sending delayed event
+                // - run into rate limit when setting membership state.
+                const restartScheduledDelayedEvent = waitForMockCall(client._unstable_restartScheduledDelayedEvent);
+                const sentDelayedState = waitForMockCall(
+                    client._unstable_sendDelayedStateEvent,
+                    Promise.resolve({
+                        delay_id: "id",
+                    }),
+                );
 
-                    // preparing the delayed disconnect should handle the delay being too long
-                    vi.mocked(client.fetchCapabilities).mockResolvedValue({
-                        "org.matrix.msc4140.delayed_events": { max_delay_ms: 7500, max_scheduled: 100 },
-                    });
-                    const sendDelayedStateExceedAttempt = new Promise<void>((resolve) => {
-                        const error = new MatrixError({ errcode: "ORG.MATRIX.MSC4140_DELAY_TOO_LARGE" }, 400);
-                        vi.mocked(client._unstable_sendDelayedStateEvent).mockImplementationOnce(() => {
-                            resolve();
-                            return Promise.reject(error);
-                        });
-                    });
-
-                    const userStateKey = `${!useOwnedStateEvents ? "_" : ""}@alice:example.org_AAAAAAA_m.call`;
-                    // preparing the delayed disconnect should handle ratelimiting
-                    const sendDelayedStateAttempt = new Promise<void>((resolve) => {
-                        const error = new MatrixError({ errcode: "M_LIMIT_EXCEEDED" });
-                        vi.mocked(client._unstable_sendDelayedStateEvent).mockImplementationOnce(() => {
-                            resolve();
-                            return Promise.reject(error);
-                        });
-                    });
-
-                    // setting the membership state should handle ratelimiting (also with a retry-after value)
-                    const sendStateEventAttempt = new Promise<void>((resolve) => {
-                        const error = new MatrixError(
-                            { errcode: "M_LIMIT_EXCEEDED" },
-                            429,
-                            undefined,
-                            undefined,
-                            new Headers({ "Retry-After": "1" }),
-                        );
-                        vi.mocked(client.sendStateEvent).mockImplementationOnce(() => {
-                            resolve();
-                            return Promise.reject(error);
-                        });
-                    });
-                    const manager = new MembershipManager(
+                // preparing the delayed disconnect should handle the delay being too long
+                vi.mocked(client.fetchCapabilities).mockResolvedValue({
+                    "org.matrix.msc4140.delayed_events": { max_delay_ms: 7500, max_scheduled: 100 },
+                });
+                const sendDelayedStateExceedAttempt = new Promise<void>((resolve) => {
+                    const error = new MatrixError(
                         {
-                            delayedLeaveEventDelayMs: 9000,
+                            errcode: "ORG.MATRIX.MSC4140_DELAY_TOO_LARGE",
                         },
-                        room,
-                        client,
-                        callSession,
+                        400,
                     );
-                    manager.join([focus]);
-
-                    await sendDelayedStateExceedAttempt.then(); // needed to resolve after the send attempt catches
-                    await vi.advanceTimersByTimeAsync(0); // the capabilities get fetched before the next attempt
-                    await sendDelayedStateAttempt;
-                    const callProps = (d: number) => {
-                        return [room!.roomId, d, "org.matrix.msc3401.call.member", {}, userStateKey];
-                    };
-                    expect(client._unstable_sendDelayedStateEvent).toHaveBeenNthCalledWith(1, ...callProps(9000));
-                    expect(client._unstable_sendDelayedStateEvent).toHaveBeenNthCalledWith(2, ...callProps(7500));
-
-                    await vi.advanceTimersByTimeAsync(5000);
-
-                    await sendStateEventAttempt.then(); // needed to resolve after resendIfRateLimited catches
-
-                    await vi.advanceTimersByTimeAsync(1000);
-
-                    expect(client.sendStateEvent).toHaveBeenCalledWith(
-                        room!.roomId,
-                        EventType.GroupCallMemberPrefix,
-                        {
-                            application: "m.call",
-                            scope: "m.room",
-                            call_id: "",
-                            expires: 14400000,
-                            device_id: "AAAAAAA",
-                            foci_preferred: [focus],
-                            membershipID: "@alice:example.org:AAAAAAA",
-                            focus_active: focusActive,
-                        } satisfies SessionMembershipData,
-                        userStateKey,
-                    );
-                    await sentDelayedState;
-
-                    // should have prepared the heartbeat to keep delaying the leave event while still connected
-                    await restartScheduledDelayedEvent;
-                    expect(client._unstable_restartScheduledDelayedEvent).toHaveBeenCalledTimes(1);
-
-                    // ensures that we reach the code that schedules the timeout for the next delay update before we advance the timers.
-                    await vi.advanceTimersByTimeAsync(5000);
-                    // should update delayed disconnect
-                    expect(client._unstable_restartScheduledDelayedEvent).toHaveBeenCalledTimes(2);
-                }
-
-                // eslint-disable-next-line @vitest/expect-expect
-                it("sends a membership event after rate limits during delayed event setup when joining a call", async () => {
-                    await testJoin(false);
+                    vi.mocked(client._unstable_sendDelayedStateEvent).mockImplementationOnce(() => {
+                        resolve();
+                        return Promise.reject(error);
+                    });
                 });
 
-                // eslint-disable-next-line @vitest/expect-expect
-                it("does not prefix the state key with _ for rooms that support user-owned state events", async () => {
-                    await testJoin(true);
+                const userStateKey = "_@alice:example.org_AAAAAAA_m.call";
+                // preparing the delayed disconnect should handle ratelimiting
+                const sendDelayedStateAttempt = new Promise<void>((resolve) => {
+                    const error = new MatrixError({ errcode: "M_LIMIT_EXCEEDED" });
+                    vi.mocked(client._unstable_sendDelayedStateEvent).mockImplementationOnce(() => {
+                        resolve();
+                        return Promise.reject(error);
+                    });
                 });
+
+                // setting the membership state should handle ratelimiting (also with a retry-after value)
+                const sendStateEventAttempt = new Promise<void>((resolve) => {
+                    const error = new MatrixError(
+                        { errcode: "M_LIMIT_EXCEEDED" },
+                        429,
+                        undefined,
+                        undefined,
+                        new Headers({ "Retry-After": "1" }),
+                    );
+                    vi.mocked(client.sendStateEvent).mockImplementationOnce(() => {
+                        resolve();
+                        return Promise.reject(error);
+                    });
+                });
+                const manager = new MembershipManager(
+                    {
+                        delayedLeaveEventDelayMs: 9000,
+                    },
+                    room,
+                    client,
+                    callSession,
+                );
+                manager.join([focus]);
+
+                await sendDelayedStateExceedAttempt.then(); // needed to resolve after the send attempt catches
+                await vi.advanceTimersByTimeAsync(0); // the capabilities get fetched before the next attempt
+                await sendDelayedStateAttempt;
+                const callProps = (d: number) => {
+                    return [room!.roomId, d, "org.matrix.msc3401.call.member", {}, userStateKey];
+                };
+                expect(client._unstable_sendDelayedStateEvent).toHaveBeenNthCalledWith(1, ...callProps(9000));
+                expect(client._unstable_sendDelayedStateEvent).toHaveBeenNthCalledWith(2, ...callProps(7500));
+
+                await vi.advanceTimersByTimeAsync(5000);
+
+                await sendStateEventAttempt.then(); // needed to resolve after resendIfRateLimited catches
+
+                await vi.advanceTimersByTimeAsync(1000);
+
+                expect(client.sendStateEvent).toHaveBeenCalledWith(
+                    room!.roomId,
+                    EventType.GroupCallMemberPrefix,
+                    {
+                        application: "m.call",
+                        scope: "m.room",
+                        call_id: "",
+                        expires: 14400000,
+                        device_id: "AAAAAAA",
+                        foci_preferred: [focus],
+                        membershipID: "@alice:example.org:AAAAAAA",
+                        focus_active: focusActive,
+                    } satisfies SessionMembershipData,
+                    userStateKey,
+                );
+                await sentDelayedState;
+
+                // should have prepared the heartbeat to keep delaying the leave event while still connected
+                await restartScheduledDelayedEvent;
+                expect(client._unstable_restartScheduledDelayedEvent).toHaveBeenCalledTimes(1);
+
+                // ensures that we reach the code that schedules the timeout for the next delay update before we advance the timers.
+                await vi.advanceTimersByTimeAsync(5000);
+                // should update delayed disconnect
+                expect(client._unstable_restartScheduledDelayedEvent).toHaveBeenCalledTimes(2);
             });
         });
 
@@ -610,11 +614,11 @@ describe("MembershipManager", () => {
                     );
                     manager.join([focus]);
                     await vi.advanceTimersByTimeAsync(0);
-                    // The last attempt happens after the join. It must not make the manager throw.
-                    expect(delays()).toEqual([30_000, 15_000, 7500, 7500]);
+                    // Having joined without a delayed leave event, it does not try again after the join.
+                    expect(delays()).toEqual([30_000, 15_000, 7500]);
                     expect(client.sendStateEvent).toHaveBeenCalledTimes(1);
                     await vi.advanceTimersByTimeAsync(60_000);
-                    expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(4);
+                    expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(3);
                     expect(manager.status).toBe(Status.Connected);
                 });
             });
@@ -1588,6 +1592,30 @@ describe("MembershipManager", () => {
             expect(unrecoverableError).not.toHaveBeenCalled();
             expect(client.sendStateEvent).toHaveBeenCalled();
         });
+        it.each([
+            // How Element X passes on a homeserver that has delayed events disabled
+            [
+                "a disabled-by-config error",
+                new MatrixError(
+                    { errcode: "M_FORBIDDEN", error: "Sending delayed events is disabled on this homeserver" },
+                    403,
+                ),
+            ],
+            // How Element Web passes on its own refusal: a widget error without Matrix API error details
+            ["a host error without details", new Error("Error sending event")],
+        ])("stays joined without a delayed leave event after %s", async (_, error) => {
+            const onError = vi.fn();
+            (client._unstable_sendDelayedStateEvent as Mock<any>).mockRejectedValue(error);
+            const manager = new MembershipManager({}, room, client, callSession);
+            manager.join([focus], onError);
+            await waitForMockCall(client.sendStateEvent);
+            await vi.advanceTimersByTimeAsync(10_000);
+
+            expect(onError).not.toHaveBeenCalled();
+            expect(client._unstable_sendDelayedStateEvent).toHaveBeenCalledTimes(1);
+            expect(client._unstable_restartScheduledDelayedEvent).not.toHaveBeenCalled();
+            expect(manager.status).toBe(Status.Connected);
+        });
     });
     describe("probablyLeft", () => {
         it("emits probablyLeft when the membership manager could not hear back from the server for the duration of the delayed event", async () => {
@@ -1656,7 +1684,10 @@ describe("MembershipManager", () => {
             );
         });
 
-        it("can adjust the intent", async () => {
+        it.each([
+            ["video", "video"],
+            ["m.video", "video"],
+        ])("can adjust the intent to %s, writing %s to the state event", async (newIntent, written) => {
             const manager = new MembershipManager({}, room, client, callSession);
             manager.join([]);
             expect(manager.isActivated()).toEqual(true);
@@ -1665,23 +1696,27 @@ describe("MembershipManager", () => {
                 room.roomId,
             );
             await manager.onRTCSessionMemberUpdate([membership]);
-            await manager.updateCallIntent("video");
+            await manager.updateCallIntent(newIntent);
             expect(client.sendStateEvent).toHaveBeenCalledTimes(2);
             const eventContent = vi.mocked(client.sendStateEvent).mock.calls[0][2] as SessionMembershipData;
             expect(eventContent["created_ts"]).toEqual(membership.createdTs());
-            expect(eventContent["m.call.intent"]).toEqual("video");
+            expect(eventContent["m.call.intent"]).toEqual(written);
         });
 
-        it("does nothing if the intent doesn't change", async () => {
-            const manager = new MembershipManager({ callIntent: "video" }, room, client, callSession);
+        it.each([
+            ["video", "video"],
+            ["m.video", "video"],
+            ["video", "m.video"],
+            ["m.video", "m.video"],
+        ])("does nothing if the intent %s doesn't change from %s", async (newIntent, configuredIntent) => {
+            const manager = new MembershipManager({ callIntent: configuredIntent }, room, client, callSession);
             manager.join([]);
-            expect(manager.isActivated()).toEqual(true);
             const membership = mockCallMembership(
                 { ...sessionMembershipTemplate, "user_id": client.getUserId()!, "m.call.intent": "video" },
                 room.roomId,
             );
             await manager.onRTCSessionMemberUpdate([membership]);
-            await manager.updateCallIntent("video");
+            await manager.updateCallIntent(newIntent);
             expect(client.sendStateEvent).toHaveBeenCalledTimes(0);
         });
     });
@@ -1731,6 +1766,45 @@ describe("MembershipManager", () => {
             expect(overridden.application).toBe("m.call");
             expect(overridden.device_id).toBe("AAAAAAA");
         });
+
+        it("drops the keys the SDK writes itself from the data", async () => {
+            const manager = new MembershipManager(
+                {
+                    applicationData: {
+                        "org.example.key": "initial",
+                        "type": "m.not.a.call",
+                        "intent": "m.video",
+                        "m.call.intent": "video",
+                        "capabilities": ["m.render_audio"],
+                    },
+                },
+                room,
+                client,
+                callSession,
+            );
+            const sent = waitForMockCall(client.sendStateEvent);
+            manager.join([]);
+            await sent;
+            const eventContent = vi.mocked(client.sendStateEvent).mock.calls[0][2] as Record<string, unknown>;
+            expect(eventContent["org.example.key"]).toBe("initial");
+            expect(eventContent["application"]).toBe("m.call");
+            expect(eventContent["intent"]).toBeUndefined();
+            expect(eventContent["m.call.intent"]).toBeUndefined();
+            expect(eventContent["capabilities"]).toBeUndefined();
+
+            const membership = mockCallMembership(
+                {
+                    ...sessionMembershipTemplate,
+                    "user_id": client.getUserId()!,
+                    "org.example.key": "initial",
+                } as SessionMembershipData & { user_id: string },
+                room.roomId,
+            );
+            await manager.onRTCSessionMemberUpdate([membership]);
+            // Reserved keys are dropped before comparing, so this is a no-op
+            await manager.updateApplicationData({ "org.example.key": "initial", "m.call.intent": "audio" });
+            expect(client.sendStateEvent).toHaveBeenCalledTimes(1);
+        });
     });
 
     describe("StickyEventMembershipManager", () => {
@@ -1765,7 +1839,7 @@ describe("MembershipManager", () => {
                         room.roomId,
                         3600000,
                         null,
-                        "org.matrix.msc4143.rtc.member",
+                        "m.rtc.member",
                         {
                             application: {
                                 "type": "m.call",
@@ -1780,8 +1854,9 @@ describe("MembershipManager", () => {
                             },
                             slot_id: "m.call#ROOM",
                             transports: {
-                                published: [{ type: focus.type, livekit_service_url: focus.livekit_service_url }],
-                                can_subscribe: ["livekit"],
+                                // The transport is published under the stable type only.
+                                published: [{ type: "m.livekit", livekit_service_url: focus.livekit_service_url }],
+                                can_subscribe: ["m.livekit"],
                             },
                             msc4354_sticky_key: "@alice:example.org:AAAAAAA_m.call",
                         },
@@ -1794,7 +1869,7 @@ describe("MembershipManager", () => {
                         MAX_STICKY_DURATION_MS,
                         8000,
                         null,
-                        "org.matrix.msc4143.rtc.member",
+                        "m.rtc.member",
                         {
                             slot_id: "m.call#ROOM",
                             member: { id: "@alice:example.org:AAAAAAA_m.call", membership: "leave" },
@@ -1804,6 +1879,87 @@ describe("MembershipManager", () => {
                     // ..once
                     expect(client._unstable_sendStickyDelayedEvent).toHaveBeenCalledTimes(1);
                 });
+                it("publishes LiveKit transports under the stable type and other transports as they are", async () => {
+                    const otherTransport = { type: "org.example.transport", foo: "bar" };
+                    new StickyEventMembershipManager({}, room, client, callSession, "member-id").join([
+                        { type: "m.livekit", url: "wss://sfu.example.org" },
+                        { type: "livekit", url: "wss://legacy.example.org" },
+                        otherTransport,
+                    ]);
+                    await waitForMockCall(client._unstable_sendStickyEvent, Promise.resolve({ event_id: "id" }));
+                    const eventContent = vi.mocked(client._unstable_sendStickyEvent).mock
+                        .calls[0][4] as RtcMembershipData;
+                    expect(eventContent.transports).toStrictEqual({
+                        published: [
+                            { type: "m.livekit", url: "wss://sfu.example.org" },
+                            { type: "m.livekit", url: "wss://legacy.example.org" },
+                            otherTransport,
+                        ],
+                        can_subscribe: ["m.livekit"],
+                    });
+                });
+                it("publishes a transport listed under both LiveKit types only once", async () => {
+                    new StickyEventMembershipManager({}, room, client, callSession, "member-id").join([
+                        { type: "livekit", url: "wss://sfu.example.org" },
+                        { type: "m.livekit", url: "wss://sfu.example.org" },
+                    ]);
+                    await waitForMockCall(client._unstable_sendStickyEvent, Promise.resolve({ event_id: "id" }));
+                    const eventContent = vi.mocked(client._unstable_sendStickyEvent).mock
+                        .calls[0][4] as RtcMembershipData;
+                    expect(eventContent.transports.published).toStrictEqual([
+                        { type: "m.livekit", url: "wss://sfu.example.org" },
+                    ]);
+                });
+            });
+            it.each([
+                ["m.audio", "m.audio"],
+                ["video", "m.video"],
+            ])("publishes the intent %s under the stable key only, as %s", async (configuredIntent, stableIntent) => {
+                const memberManager = new StickyEventMembershipManager(
+                    { callIntent: configuredIntent, applicationData: { "m.call.intent": "stray" } },
+                    room,
+                    client,
+                    callSession,
+                    "@alice:example.org:AAAAAAA_m.call",
+                );
+                memberManager.join([focus]);
+                await waitForMockCall(client._unstable_sendStickyEvent, Promise.resolve({ event_id: "id" }));
+                expect(client._unstable_sendStickyEvent).toHaveBeenCalledWith(
+                    room.roomId,
+                    3600000,
+                    null,
+                    "m.rtc.member",
+                    expect.objectContaining({
+                        application: { type: "m.call", intent: stableIntent },
+                    }),
+                );
+            });
+            it("drops intent and capabilities given in applicationData", async () => {
+                const memberManager = new StickyEventMembershipManager(
+                    {
+                        applicationData: {
+                            "org.example.key": "value",
+                            "intent": "m.video",
+                            "m.call.intent": "video",
+                            "capabilities": ["m.render_audio"],
+                        },
+                    },
+                    room,
+                    client,
+                    callSession,
+                    "@alice:example.org:AAAAAAA_m.call",
+                );
+                memberManager.join([focus]);
+                await waitForMockCall(client._unstable_sendStickyEvent, Promise.resolve({ event_id: "id" }));
+                expect(client._unstable_sendStickyEvent).toHaveBeenCalledWith(
+                    room.roomId,
+                    3600000,
+                    null,
+                    "m.rtc.member",
+                    expect.objectContaining({
+                        application: { "type": "m.call", "org.example.key": "value" },
+                    }),
+                );
             });
             it("sends a leave event with member.membership leave when the scheduled delayed leave is gone", async () => {
                 const memberManager = new StickyEventMembershipManager(
@@ -1827,7 +1983,7 @@ describe("MembershipManager", () => {
                     room.roomId,
                     MAX_STICKY_DURATION_MS,
                     null,
-                    "org.matrix.msc4143.rtc.member",
+                    "m.rtc.member",
                     {
                         slot_id: "m.call#ROOM",
                         member: { id: "@alice:example.org:AAAAAAA_m.call", membership: "leave" },

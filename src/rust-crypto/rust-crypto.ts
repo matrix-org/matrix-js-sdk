@@ -97,10 +97,10 @@ import { OutgoingRequestsManager } from "./OutgoingRequestsManager.ts";
 import { PerSessionKeyBackupDownloader } from "./PerSessionKeyBackupDownloader.ts";
 import { DehydratedDeviceManager } from "./DehydratedDeviceManager.ts";
 import { VerificationMethod } from "../types.ts";
-import { keyFromAuthData } from "../common-crypto/key-passphrase.ts";
 import { type UIAuthCallback } from "../interactive-auth.ts";
 import { getHttpUriForMxc } from "../content-repo.ts";
 import { type RoomState } from "../matrix.ts";
+import { type SecretsBundleJson } from "../@types/secrets-bundle.ts";
 
 const ALL_VERIFICATION_METHODS = [
     VerificationMethod.Sas,
@@ -122,7 +122,7 @@ export const MAX_INVITE_ACCEPTANCE_MS_FOR_KEY_BUNDLE = 24 * 60 * 60 * 1000; // 2
  *
  * @internal
  */
-export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventHandlerMap> implements CryptoBackend {
+export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandlerMap> implements CryptoBackend {
     /**
      * The number of iterations to use when deriving a recovery key from a passphrase.
      */
@@ -145,7 +145,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
     private outgoingRequestsManager: OutgoingRequestsManager;
     private readonly perSessionBackupDownloader: PerSessionKeyBackupDownloader;
     private readonly dehydratedDeviceManager: DehydratedDeviceManager;
-    private readonly reemitter = new TypedReEmitter<RustCryptoEvents, CryptoEventHandlerMap>(this);
+    private readonly reemitter = new TypedReEmitter<CryptoEvents, CryptoEventHandlerMap>(this);
 
     public constructor(
         private readonly logger: Logger,
@@ -198,6 +198,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
             http,
             this.outgoingRequestProcessor,
             secretStorage,
+            (name) => this.pushSecretToVerifiedDevices(name),
         );
         this.eventDecryptor = new EventDecryptor(this.logger, olmMachine, this.perSessionBackupDownloader);
 
@@ -227,7 +228,13 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
         );
 
         // Check and start in background the key backup connection
-        this.checkKeyBackupAndEnable();
+        void this.checkKeyBackupAndEnable().catch((e) => {
+            if (e instanceof ClientStoppedError) {
+                this.logger.debug("Key backup check aborted by stop", e);
+            } else {
+                this.logger.error("Error checking key backup", e);
+            }
+        });
     }
 
     /**
@@ -1278,10 +1285,9 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
         }
 
         try {
-            const [request, outgoingRequest]: [RustSdkCryptoJs.VerificationRequest, RustSdkCryptoJs.ToDeviceRequest] =
-                await userIdentity.requestVerification(
-                    this._supportedVerificationMethods.map(verificationMethodIdentifierToMethod),
-                );
+            const [request, outgoingRequest] = await userIdentity.requestVerification(
+                this._supportedVerificationMethods.map(verificationMethodIdentifierToMethod),
+            );
             await this.outgoingRequestProcessor.makeOutgoingRequest(outgoingRequest);
             return this.makeVerificationRequest(request);
         } finally {
@@ -1472,7 +1478,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
         const userSignatures = sigs.get(this.userId) || {};
 
         const canonalizedJson = anotherjson.stringify(obj);
-        const signatures: RustSdkCryptoJs.Signatures = await this.olmMachine.sign(canonalizedJson);
+        const signatures: RustSdkCryptoJs.Signatures = await this.getOlmMachineOrThrow().sign(canonalizedJson);
 
         const map = JSON.parse(signatures.asJSON());
 
@@ -1480,25 +1486,6 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
 
         if (unsigned !== undefined) obj.unsigned = unsigned;
         obj.signatures = Object.fromEntries(sigs.entries());
-    }
-
-    /**
-     * Implementation of {@link CryptoApi#restoreKeyBackupWithPassphrase}.
-     */
-    public async restoreKeyBackupWithPassphrase(
-        passphrase: string,
-        opts?: KeyBackupRestoreOpts,
-    ): Promise<KeyBackupRestoreResult> {
-        const backupInfo = await this.backupManager.getServerBackupInfo();
-        if (!backupInfo?.version) {
-            throw new Error("No backup info available");
-        }
-
-        const privateKey = await keyFromAuthData(backupInfo.auth_data, passphrase);
-
-        // Cache the key
-        await this.storeSessionBackupPrivateKey(privateKey, backupInfo.version);
-        return this.restoreKeyBackup(opts);
     }
 
     /**
@@ -1547,6 +1534,20 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
     }
 
     /**
+     * Implementation of {@link CryptoApi#getNextScheduledDehydration}.
+     */
+    public getNextScheduledDehydration(): Date | null {
+        return this.dehydratedDeviceManager.getNextScheduledDehydration();
+    }
+
+    /**
+     * Implementation of {@link CryptoApi#isDehydrationKeyCached}.
+     */
+    public isDehydrationKeyCached(): Promise<boolean> {
+        return this.dehydratedDeviceManager.isKeyCached();
+    }
+
+    /**
      * Implementation of {@link CryptoApi#importSecretsBundle}.
      */
     public async importSecretsBundle(
@@ -1561,7 +1562,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
      */
     public async exportSecretsBundle(): ReturnType<NonNullable<CryptoApi["exportSecretsBundle"]>> {
         const secretsBundle = await this.getOlmMachineOrThrow().exportSecretsBundle();
-        const secrets = secretsBundle.to_json();
+        const secrets = secretsBundle.to_json() as SecretsBundleJson;
         secretsBundle.free();
         return secrets;
     }
@@ -1618,6 +1619,13 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
     public async resetEncryption(authUploadDeviceSigningKeys: UIAuthCallback<void>): Promise<void> {
         this.logger.debug("resetEncryption: resetting encryption");
 
+        // Reset the cross-signing keys first, since this may require authentication.
+        // If the user cancels or fails it, their backup and secret storage are untouched.
+        // The new keys are not exported to secret storage, which is deleted below.
+        await this.crossSigningIdentity.resetCrossSigning(authUploadDeviceSigningKeys, {
+            exportToSecretStorage: false,
+        });
+
         // Delete the dehydrated device, since any existing one will be signed
         // by the wrong cross-signing key
         void this.dehydratedDeviceManager.delete();
@@ -1626,12 +1634,6 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
         await this.backupManager.deleteAllKeyBackupVersions();
 
         await this.deleteSecretStorage();
-
-        // Reset the cross-signing keys
-        await this.crossSigningIdentity.bootstrapCrossSigning({
-            setupNewCrossSigning: true,
-            authUploadDeviceSigningKeys,
-        });
 
         // Create a new key backup
         await this.resetKeyBackup();
@@ -2142,7 +2144,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
      * @param name - The name of the secret received.
      */
     public async checkSecrets(name: string): Promise<void> {
-        const pendingValues: Set<string> = await this.olmMachine.getSecretsFromInbox(name);
+        const pendingValues: Set<string> = await this.getOlmMachineOrThrow().getSecretsFromInbox(name);
         for (const value of pendingValues) {
             if (await this.handleSecretReceived(name, value)) {
                 // If we have a valid secret for that name there is no point of processing the other secrets values.
@@ -2152,7 +2154,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
         }
 
         // Important to call this after handling the secrets as good hygiene.
-        await this.olmMachine.deleteSecretsFromInbox(name);
+        await this.getOlmMachineOrThrow().deleteSecretsFromInbox(name);
     }
 
     /**
@@ -2270,7 +2272,7 @@ export class RustCrypto extends TypedEventEmitter<RustCryptoEvents, CryptoEventH
     public async pushSecretToVerifiedDevices(name: string): Promise<void> {
         const logger = new LogSpan(this.logger, "pushSecretToVerifiedDevices");
         await this.keyClaimManager.ensureSessionsForUsers(logger, [new RustSdkCryptoJs.UserId(this.userId)]);
-        await this.olmMachine.pushSecretToVerifiedDevices(name);
+        await this.getOlmMachineOrThrow().pushSecretToVerifiedDevices(name);
         this.outgoingRequestsManager.doProcessOutgoingRequests().catch((e) => {
             logger.warn("pushSecretToVerifiedDevices: Error processing outgoing requests", e);
         });
@@ -2626,4 +2628,3 @@ function isRoomKeyBundleMessage(message: IToDeviceEvent): message is IToDeviceEv
 }
 
 type CryptoEvents = (typeof CryptoEvent)[keyof typeof CryptoEvent];
-type RustCryptoEvents = Exclude<CryptoEvents, CryptoEvent.LegacyCryptoStoreMigrationProgress>;

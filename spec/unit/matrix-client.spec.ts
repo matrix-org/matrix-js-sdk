@@ -26,6 +26,7 @@ import {
     ClientEvent,
     type IClientWellKnown,
     type IMatrixClientCreateOpts,
+    type IServerVersions,
     type ITurnServerResponse,
     MatrixClient,
     type Store,
@@ -211,7 +212,6 @@ describe("MatrixClient", function () {
     const RTC_TRANSPORT_RESPONSE: HttpLookup = {
         method: "GET",
         path: "/rtc/transports",
-        prefix: "/_matrix/client/unstable/org.matrix.msc4143",
         data: { rtc_transports: [] },
     };
 
@@ -404,7 +404,7 @@ describe("MatrixClient", function () {
         // set unstableFeatures to a defined state before each test
         unstableFeatures = {
             "org.matrix.msc3440.stable": true,
-            "org.matrix.msc4143": true,
+            "org.matrix.msc4143.stable": true,
         };
 
         makeClient();
@@ -740,6 +740,31 @@ describe("MatrixClient", function () {
         });
     });
 
+    describe("sticky events", () => {
+        const roomId = "!room:example.org";
+
+        beforeEach(() => {
+            unstableFeatures["org.matrix.msc4140"] = true;
+            unstableFeatures["org.matrix.msc4354"] = true;
+        });
+
+        it.each([0, -1000, 1.5, NaN, Infinity])("rejects a sticky duration of %s", async (duration) => {
+            httpLookups = [];
+            await expect(
+                client._unstable_sendStickyEvent(roomId, duration, null, EventType.RoomMessage, {
+                    body: "hi",
+                    msgtype: MsgType.Text,
+                }),
+            ).rejects.toThrow("Sticky duration must be a positive integer");
+            await expect(
+                client._unstable_sendStickyDelayedEvent(roomId, duration, 1000, null, EventType.RoomMessage, {
+                    body: "hi",
+                    msgtype: MsgType.Text,
+                }),
+            ).rejects.toThrow("Sticky duration must be a positive integer");
+        });
+    });
+
     describe("_unstable_sendStickyEvent ordering", () => {
         const roomId = "!room:example.org";
         let sends: Array<{ key?: string; content: any; resolve: () => void; reject: (e: Error) => void }>;
@@ -763,7 +788,7 @@ describe("MatrixClient", function () {
         function send(stickyKey?: string, extraContent: object = {}): Promise<ISendEventResponse> {
             const content: any = { ...extraContent };
             if (stickyKey !== undefined) content.msc4354_sticky_key = stickyKey;
-            return client._unstable_sendStickyEvent(roomId, 60000, null, EventType.RTCMembership, content);
+            return client._unstable_sendStickyEvent(roomId, 60000, null, EventType.RTCMembershipStable, content);
         }
 
         it("keeps the call order even if the server support check for the first call takes longer", async () => {
@@ -1094,6 +1119,109 @@ describe("MatrixClient", function () {
                 { ...content },
                 txnId,
             );
+        });
+
+        describe("in an encrypted room", () => {
+            const encryptedContent = { algorithm: "m.megolm.v1.aes-sha2", ciphertext: "ciphertext" };
+            let mockRoom: Mocked<Pick<Room, "hasEncryptionStateEvent" | "updatePendingEvent">>;
+            let mockCrypto: Mocked<CryptoBackend>;
+
+            beforeEach(() => {
+                mockRoom = {
+                    hasEncryptionStateEvent: vi.fn().mockReturnValue(true),
+                    updatePendingEvent: vi.fn(),
+                };
+                client.getRoom = (getRoomId) => {
+                    expect(getRoomId).toEqual(roomId);
+                    return mockRoom as unknown as Room;
+                };
+                mockCrypto = {
+                    encryptEvent: vi.fn().mockImplementation(async (event: MatrixEvent) => {
+                        event.makeEncrypted(EventType.RoomMessageEncrypted, encryptedContent, "", "");
+                    }),
+                    stop: vi.fn(),
+                } as unknown as Mocked<CryptoBackend>;
+                client["cryptoBackend"] = mockCrypto;
+            });
+
+            it("encrypts a delayed message event", async () => {
+                const txnId = client.makeTxnId();
+                httpLookups = [
+                    {
+                        method: "PUT",
+                        prefix: unstableMSC4140Prefix,
+                        path: `/rooms/${encodeURIComponent(roomId)}/delayed_event/m.room.encrypted/${txnId}`,
+                        data: delayData,
+                        expectBody: { delay_ms: 2000, content: encryptedContent },
+                    },
+                ];
+
+                await expect(
+                    client._unstable_sendDelayedEvent(
+                        roomId,
+                        delayMs,
+                        null,
+                        EventType.RoomMessage,
+                        { ...content },
+                        txnId,
+                    ),
+                ).resolves.toEqual(delayData);
+                expect(httpLookups).toHaveLength(0);
+                expect(mockCrypto.encryptEvent).toHaveBeenCalledTimes(1);
+                expect(mockCrypto.encryptEvent.mock.calls[0][0].getContent()).toEqual(content);
+                // Delayed events are not pending events of the room, so no local echo status is updated.
+                expect(mockRoom.updatePendingEvent).not.toHaveBeenCalled();
+            });
+
+            it("encrypts a sticky delayed event", async () => {
+                unstableFeatures["org.matrix.msc4354"] = true;
+                const txnId = client.makeTxnId();
+                httpLookups = [
+                    {
+                        method: "PUT",
+                        prefix: unstableMSC4140Prefix,
+                        path: `/rooms/${encodeURIComponent(roomId)}/delayed_event/m.room.encrypted/${txnId}`,
+                        data: delayData,
+                        expectBody: {
+                            "delay_ms": 2000,
+                            "org.matrix.msc4354.sticky_duration_ms": 5000,
+                            "content": encryptedContent,
+                        },
+                    },
+                ];
+
+                await expect(
+                    client._unstable_sendStickyDelayedEvent(
+                        roomId,
+                        5000,
+                        delayMs,
+                        null,
+                        EventType.RoomMessage,
+                        { ...content },
+                        txnId,
+                    ),
+                ).resolves.toEqual(delayData);
+                expect(httpLookups).toHaveLength(0);
+                expect(mockCrypto.encryptEvent).toHaveBeenCalledTimes(1);
+                expect(mockRoom.updatePendingEvent).not.toHaveBeenCalled();
+            });
+
+            it("does not schedule the event when encryption fails", async () => {
+                const error = new Error("encryption failed");
+                mockCrypto.encryptEvent.mockRejectedValue(error);
+                httpLookups = [];
+
+                await expect(
+                    client._unstable_sendDelayedEvent(
+                        roomId,
+                        delayMs,
+                        null,
+                        EventType.RoomMessage,
+                        { ...content },
+                        client.makeTxnId(),
+                    ),
+                ).rejects.toThrow(error);
+            });
         });
 
         async function testThreadRelation(
@@ -2519,56 +2647,6 @@ describe("MatrixClient", function () {
 
             await client.redactEvent(roomId, eventId, txnId, { reason });
         });
-
-        describe("when calling with 'with_rel_types'", () => {
-            const eventId = "$event42:example.org";
-
-            it("should raise an error if the server has no support for relation based redactions", async () => {
-                // load supported features
-                await client.getVersions();
-
-                const txnId = client.makeTxnId();
-
-                expect(() => {
-                    client.redactEvent(roomId, eventId, txnId, {
-                        with_rel_types: [RelationType.Reference],
-                    });
-                }).toThrow(
-                    new Error(
-                        "Server does not support relation based redactions " +
-                            `roomId ${roomId} eventId ${eventId} txnId: ${txnId} threadId null`,
-                    ),
-                );
-            });
-
-            // eslint-disable-next-line @vitest/expect-expect
-            it("and the server has unstable support for relation based redactions, it should send 'org.matrix.msc3912.with_relations' in the request body", async () => {
-                unstableFeatures["org.matrix.msc3912"] = true;
-                // load supported features
-                await client.getVersions();
-
-                const txnId = client.makeTxnId();
-
-                httpLookups = [
-                    {
-                        method: "PUT",
-                        path:
-                            `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(eventId)}` +
-                            `/${encodeURIComponent(txnId)}`,
-                        expectBody: {
-                            reason: "redaction test",
-                            ["org.matrix.msc3912.with_relations"]: ["m.reference"],
-                        },
-                        data: { event_id: eventId },
-                    },
-                ];
-
-                await client.redactEvent(roomId, eventId, txnId, {
-                    reason: "redaction test",
-                    with_rel_types: [RelationType.Reference],
-                });
-            });
-        });
     });
 
     describe("cancelPendingEvent", () => {
@@ -2579,6 +2657,7 @@ describe("MatrixClient", function () {
             getMyMembership: () => KnownMembership.Join,
             updatePendingEvent: (event: MatrixEvent, status: EventStatus) => event.setStatus(status),
             hasEncryptionStateEvent: vi.fn().mockReturnValue(true),
+            getPendingAssociations: () => [],
         } as unknown as Room;
 
         let mockCrypto: Mocked<CryptoBackend>;
@@ -3279,6 +3358,16 @@ describe("MatrixClient", function () {
             expect(ruleWrongServerRoom).toBeFalsy();
         });
 
+        it("should not backtrack catastrophically on a malicious glob rule", async () => {
+            await client.ignoredInvites.addRule(PolicyScope.User, "@" + "a*".repeat(20) + "b", "just a test");
+
+            const rule = await client.ignoredInvites.getRuleForInvite({
+                sender: "@" + "a".repeat(48) + ":example.org",
+                roomId: "!snafu:somewhere.org",
+            });
+            expect(rule).toBeFalsy();
+        });
+
         it("should not reject invites anymore once we have removed a rule", async () => {
             await client.ignoredInvites.addRule(PolicyScope.User, "*:example.org", "just a test");
 
@@ -3949,7 +4038,7 @@ describe("MatrixClient", function () {
                 ]);
             });
 
-            it("Returns the predecessors and subsequent rooms using MSC3945 dynamic room predecessors", () => {
+            it("Returns the predecessors and subsequent rooms using MSC3946 dynamic room predecessors", () => {
                 const [, , room3, , dynRoom1, dynRoom2, dynRoom4, dynRoom5] = createDynamicRoomHistory();
                 const useMsc3946 = true;
                 const verifyLinks = false;
@@ -4294,18 +4383,21 @@ describe("MatrixClient", function () {
         });
     });
 
-    describe("_unstable_getRTCTransports", () => {
-        it("makes a well-formed request", async () => {
-            unstableFeatures["org.matrix.msc4143"] = true;
+    describe("getRTCTransports", () => {
+        it.each([
+            ["org.matrix.msc4143", "/_matrix/client/unstable/org.matrix.msc4143", "rtc_transports"],
+            ["org.matrix.msc4143.stable", "/_matrix/client/v1", "transports"],
+        ])("makes a request to %s endpoint", async (feature, prefix, transportsField) => {
+            unstableFeatures = { [feature]: true };
             httpLookups = [
                 {
                     method: "GET",
                     path: `/rtc/transports`,
-                    data: { rtc_transports: [{ type: "livekit", extra_field: "foobar" }] satisfies Transport[] },
-                    prefix: "/_matrix/client/unstable/org.matrix.msc4143",
+                    data: { [transportsField]: [{ type: "livekit", extra_field: "foobar" }] satisfies Transport[] },
+                    prefix,
                 },
             ];
-            expect(await client._unstable_getRTCTransports()).toEqual([
+            expect(await client.getRTCTransports()).toEqual([
                 {
                     type: "livekit",
                     extra_field: "foobar",
@@ -4321,27 +4413,28 @@ describe("MatrixClient", function () {
             expect(httpLookups).toHaveLength(0);
         });
 
-        it.each([{ unstable_features: { "org.matrix.msc4143": false } }, { unstable_features: {} }, {}])(
-            "does not request transports when support is not advertised: %j",
-            async (versionsResponse) => {
-                vi.mocked(client.http.authedRequest)
-                    .mockResolvedValueOnce({ versions: ["v1.1"], ...versionsResponse })
-                    .mockResolvedValue({ rtc_transports: [] });
+        it.each([
+            { unstable_features: { "org.matrix.msc4143": false, "org.matrix.msc4143.stable": false } },
+            { unstable_features: {} },
+            {},
+        ])("does not request transports when support is not advertised: %j", async (versionsResponse) => {
+            vi.mocked(client.http.authedRequest)
+                .mockResolvedValueOnce({ versions: ["v1.1"], ...versionsResponse })
+                .mockResolvedValue({ rtc_transports: [] });
 
-                await expect(client._unstable_getRTCTransports()).rejects.toMatchObject({
-                    errcode: "M_UNRECOGNIZED",
-                    httpStatus: 404,
-                });
-                expect(client.http.authedRequest).toHaveBeenCalledTimes(1);
-                expect(client.http.authedRequest).toHaveBeenCalledWith(
-                    Method.Get,
-                    "/_matrix/client/versions",
-                    undefined,
-                    undefined,
-                    { prefix: "" },
-                );
-            },
-        );
+            await expect(client.getRTCTransports()).rejects.toMatchObject({
+                errcode: "M_UNRECOGNIZED",
+                httpStatus: 404,
+            });
+            expect(client.http.authedRequest).toHaveBeenCalledTimes(1);
+            expect(client.http.authedRequest).toHaveBeenCalledWith(
+                Method.Get,
+                "/_matrix/client/versions",
+                undefined,
+                undefined,
+                { prefix: "" },
+            );
+        });
 
         it("caches unsupported discovery without requesting transports", async () => {
             vi.mocked(client.http.authedRequest)
@@ -4360,109 +4453,118 @@ describe("MatrixClient", function () {
     });
 
     describe("MSC4195 LiveKit endpoints", () => {
-        describe("_unstable_getLivekitToken", () => {
-            it("makes a well-formed request", async () => {
-                const body = {
-                    url: "wss://livekit.example.com",
-                    room_id: "!room:example.com",
-                    slot_id: "m.call#ROOM",
-                    member_id: "xyzABCDEF10123",
-                } satisfies LivekitGetTokenRequest;
+        describe("getLivekitToken", () => {
+            const body = {
+                url: "wss://livekit.example.com",
+                room_id: "!room:example.com",
+                slot_id: "m.call#ROOM",
+                member_id: "xyzABCDEF10123",
+            } satisfies LivekitGetTokenRequest;
+
+            it.each([
+                [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
+                [{}, "/_matrix/client/unstable/io.element.msc4195"],
+            ])("makes a well-formed request when /versions advertises %j", async (features, prefix) => {
+                unstableFeatures = features;
                 httpLookups = [
                     {
                         method: "POST",
                         path: "/rtc/livekit/get_token",
-                        prefix: "/_matrix/client/unstable/io.element.msc4195",
+                        prefix,
                         expectBody: body,
                         data: { jwt: "thejwt" } satisfies LivekitGetTokenResponse,
                     },
                 ];
-                expect(await client._unstable_getLivekitToken(body)).toEqual({ jwt: "thejwt" });
+                expect(await client.getLivekitToken(body)).toEqual({ jwt: "thejwt" });
                 expect(httpLookups.length).toEqual(0);
             });
 
-            it("passes on the server name of a remote homeserver", async () => {
-                const body = {
+            it.each([
+                [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
+                [{}, "/_matrix/client/unstable/io.element.msc4195"],
+            ])("passes on the server name of a remote homeserver", async (features, prefix) => {
+                const remoteBody = {
+                    ...body,
                     url: "wss://livekit.remote.example.com",
-                    room_id: "!room:example.com",
-                    slot_id: "m.call#ROOM",
-                    member_id: "xyzABCDEF10123",
                     server_name: "remote.example.com",
                 } satisfies LivekitGetTokenRequest;
+                unstableFeatures = features;
                 httpLookups = [
                     {
                         method: "POST",
                         path: "/rtc/livekit/get_token",
-                        prefix: "/_matrix/client/unstable/io.element.msc4195",
-                        expectBody: body,
+                        prefix,
+                        expectBody: remoteBody,
                         data: { jwt: "theremotejwt" } satisfies LivekitGetTokenResponse,
                     },
                 ];
-                expect(await client._unstable_getLivekitToken(body)).toEqual({ jwt: "theremotejwt" });
+                expect(await client.getLivekitToken(remoteBody)).toEqual({ jwt: "theremotejwt" });
                 expect(httpLookups.length).toEqual(0);
             });
 
-            it("propagates errors from the homeserver", async () => {
+            it.each([
+                [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
+                [{}, "/_matrix/client/unstable/io.element.msc4195"],
+            ])("propagates errors from the homeserver", async (features, prefix) => {
+                unstableFeatures = features;
                 httpLookups = [
                     {
                         method: "POST",
                         path: "/rtc/livekit/get_token",
-                        prefix: "/_matrix/client/unstable/io.element.msc4195",
+                        prefix,
                         error: { httpStatus: 400, errcode: "M_INVALID_PARAM" },
                     },
                 ];
-                await expect(
-                    client._unstable_getLivekitToken({
-                        url: "wss://not-an-sfu.example.com",
-                        room_id: "!room:example.com",
-                        slot_id: "m.call#ROOM",
-                        member_id: "xyzABCDEF10123",
-                    }),
-                ).rejects.toThrow(expect.objectContaining({ errcode: "M_INVALID_PARAM" }));
+                await expect(client.getLivekitToken({ ...body, url: "wss://not-an-sfu.example.com" })).rejects.toThrow(
+                    expect.objectContaining({ errcode: "M_INVALID_PARAM" }),
+                );
                 expect(httpLookups.length).toEqual(0);
             });
         });
 
-        describe("_unstable_delegateDelayedLeave", () => {
-            it("makes a well-formed request", async () => {
-                const body = {
-                    url: "wss://livekit.example.com",
-                    room_id: "!room:example.com",
-                    slot_id: "m.call#ROOM",
-                    member_id: "xyzABCDEF10123",
-                    delay_id: "1234567890",
-                } satisfies LivekitDelegateDelayedLeaveRequest;
+        describe("delegateDelayedLeave", () => {
+            const body = {
+                url: "wss://livekit.example.com",
+                room_id: "!room:example.com",
+                slot_id: "m.call#ROOM",
+                member_id: "xyzABCDEF10123",
+                delay_id: "1234567890",
+            } satisfies LivekitDelegateDelayedLeaveRequest;
+
+            it.each([
+                [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
+                [{}, "/_matrix/client/unstable/io.element.msc4195"],
+            ])("makes a well-formed request when /versions advertises %j", async (features, prefix) => {
+                unstableFeatures = features;
                 httpLookups = [
                     {
                         method: "POST",
                         path: "/rtc/livekit/delegate_delayed_leave",
-                        prefix: "/_matrix/client/unstable/io.element.msc4195",
+                        prefix,
                         expectBody: body,
                         data: {},
                     },
                 ];
-                expect(await client._unstable_delegateDelayedLeave(body)).toEqual({});
+                expect(await client.delegateDelayedLeave(body)).toEqual({});
                 expect(httpLookups.length).toEqual(0);
             });
 
-            it("propagates errors from the homeserver", async () => {
+            it.each([
+                [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
+                [{}, "/_matrix/client/unstable/io.element.msc4195"],
+            ])("propagates errors from the homeserver", async (features, prefix) => {
+                unstableFeatures = features;
                 httpLookups = [
                     {
                         method: "POST",
                         path: "/rtc/livekit/delegate_delayed_leave",
-                        prefix: "/_matrix/client/unstable/io.element.msc4195",
+                        prefix,
                         error: { httpStatus: 404, errcode: "M_NOT_FOUND" },
                     },
                 ];
-                await expect(
-                    client._unstable_delegateDelayedLeave({
-                        url: "wss://livekit.example.com",
-                        room_id: "!room:example.com",
-                        slot_id: "m.call#ROOM",
-                        member_id: "xyzABCDEF10123",
-                        delay_id: "1234567890",
-                    }),
-                ).rejects.toThrow(expect.objectContaining({ errcode: "M_NOT_FOUND" }));
+                await expect(client.delegateDelayedLeave(body)).rejects.toThrow(
+                    expect.objectContaining({ errcode: "M_NOT_FOUND" }),
+                );
                 expect(httpLookups.length).toEqual(0);
             });
         });
@@ -4551,6 +4653,30 @@ describe("MatrixClient", function () {
             expect(await client.getUrlPreview("https://example.org", 60000)).toEqual({
                 "og:title": "Test",
             });
+        });
+    });
+
+    describe("getVersions", () => {
+        it("resolves to the fetched versions even if setAccessToken is called while the request is in flight", async () => {
+            const baseUrl = "https://versions-test.example.org";
+            const firstVersions: IServerVersions = { versions: ["v1.11"], unstable_features: {} };
+            const secondVersions: IServerVersions = { versions: ["v1.12"], unstable_features: {} };
+            const firstRequest = Promise.withResolvers<IServerVersions>();
+
+            fetchMock
+                .getOnce(`${baseUrl}/_matrix/client/versions`, () => firstRequest.promise)
+                .getOnce(`${baseUrl}/_matrix/client/versions`, secondVersions);
+
+            const testClient = createClient({ baseUrl, accessToken: "old-access-token" });
+            const inFlight = testClient.getVersions();
+            await flushPromises();
+
+            testClient.setAccessToken("new-access-token");
+            firstRequest.resolve(firstVersions);
+
+            await expect(inFlight).resolves.toEqual(firstVersions);
+            await expect(testClient.getVersions()).resolves.toEqual(secondVersions);
+            expect(fetchMock.callHistory.calls(`${baseUrl}/_matrix/client/versions`)).toHaveLength(2);
         });
     });
 });

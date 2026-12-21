@@ -25,6 +25,7 @@ import {
     type IContent,
     type IDecryptOptions,
     type IEvent,
+    isValidStickyDuration,
     MatrixEvent,
     MatrixEventEvent,
     type MatrixEventHandlerMap,
@@ -134,7 +135,6 @@ import {
     type AccountDataEvents,
     EventType,
     LOCAL_NOTIFICATION_SETTINGS_PREFIX,
-    MSC3912_RELATION_BASED_REDACTIONS_PROP,
     MsgType,
     PUSHER_ENABLED,
     RelationType,
@@ -183,7 +183,6 @@ import {
     type RuleId,
 } from "./@types/PushRules.ts";
 import { type IThreepid } from "./@types/threepids.ts";
-import { type CryptoStore } from "./crypto/store/base.ts";
 import {
     GroupCall,
     type GroupCallIntent,
@@ -229,6 +228,8 @@ import {
     type CryptoCallbacks,
     CryptoEvent,
     type CryptoEventHandlerMap,
+    type X509SignFn,
+    type X509ValidityFn,
 } from "./crypto-api/index.ts";
 import {
     type SecretStorageKeyDescription,
@@ -289,20 +290,6 @@ export interface ICreateClientOpts {
      * will create a default store if needed.
      */
     store?: Store;
-
-    /**
-     * A store to be used for end-to-end crypto session data.
-     * The `createClient` helper will create a default store if needed. Calls the factory supplied to
-     * {@link setCryptoStoreFactory} if unspecified; or if no factory has been
-     * specified, uses a default implementation (indexeddb in the browser,
-     * in-memory otherwise).
-     *
-     * This is only used for the legacy crypto implementation,
-     * but if you use the rust crypto implementation ({@link MatrixClient#initRustCrypto}) and the device
-     * previously used legacy crypto (so must be migrated), then this must still be provided, so that the
-     * data can be migrated from the legacy store.
-     */
-    cryptoStore?: CryptoStore;
 
     /**
      * The scheduler to use. If not
@@ -393,18 +380,6 @@ export interface ICreateClientOpts {
      * `?user_id=`.
      */
     queryParams?: QueryDict;
-
-    /**
-     * Encryption key used for encrypting sensitive data (such as e2ee keys) in {@link ICreateClientOpts#cryptoStore}.
-     *
-     * This must be set to the same value every time the client is initialised for the same device.
-     *
-     * This is only used for the legacy crypto implementation,
-     * but if you use the rust crypto implementation ({@link MatrixClient#initRustCrypto}) and the device
-     * previously used legacy crypto (so must be migrated), then this must still be provided, so that the
-     * data can be migrated from the legacy store.
-     */
-    pickleKey?: string;
 
     /**
      * Verification methods we should offer to the other side when performing an interactive verification.
@@ -730,6 +705,10 @@ export interface IRequestMsisdnTokenResponse extends IRequestTokenResponse {
 export interface IUploadKeysRequest {
     "device_keys"?: Required<IDeviceKeys>;
     "one_time_keys"?: Record<string, IOneTimeKey>;
+    "fallback_keys"?: Record<string, IOneTimeKey>;
+    /**
+     * @deprecated Only accepted by servers which implemented MSC2732 before it was stable; use `fallback_keys`.
+     */
     "org.matrix.msc2732.fallback_keys"?: Record<string, IOneTimeKey>;
 }
 
@@ -792,7 +771,7 @@ export interface IPublicRoomsChunkRoom {
     guest_can_join: boolean;
     num_joined_members: number;
     room_type?: RoomType | string; // Added by MSC3827
-    join_rule?: JoinRule.Knock | JoinRule.Public; // Added by MSC2403
+    join_rule?: JoinRule.Knock | JoinRule.KnockRestricted | JoinRule.Public; // Added by MSC2403 and MSC3787
 }
 
 interface IPublicRoomsResponse {
@@ -1126,6 +1105,7 @@ type RoomEvents =
     | RoomEvent.Redaction
     | RoomEvent.RedactionCancelled
     | RoomEvent.Receipt
+    | RoomEvent.RetentionChanged
     | RoomEvent.Tags
     | RoomEvent.LocalEchoUpdated
     | RoomEvent.HistoryImportedWithinTimeline
@@ -1246,24 +1226,13 @@ const SSO_ACTION_PARAM = new UnstableValue("action", "org.matrix.msc3824.action"
  * as it specifies 'sensible' defaults for these modules.
  */
 export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHandlerMap> {
-    public static readonly RESTORE_BACKUP_ERROR_BAD_KEY = "RESTORE_BACKUP_ERROR_BAD_KEY";
-
     private readonly logger: Logger;
 
     public reEmitter = new TypedReEmitter<EmittedEvents, ClientEventHandlerMap>(this);
-    public olmVersion: [number, number, number] | null = null; // populated after initLegacyCrypto
     public usingExternalCrypto = false;
     private _store!: Store;
     public deviceId: string | null;
     public credentials: { userId: string | null };
-
-    /**
-     * Encryption key used for encrypting sensitive data (such as e2ee keys) in storage.
-     *
-     * As supplied in the constructor via {@link IMatrixClientCreateOpts#pickleKey}.
-     * Used for migration from the legacy crypto to the rust crypto
-     */
-    private readonly legacyPickleKey?: string;
 
     public scheduler?: MatrixScheduler;
     public clientRunning = false;
@@ -1316,11 +1285,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     protected notifTimelineSet: EventTimelineSet | null = null;
     protected readonly stickyEventSendQueue = new StickyEventSendQueue();
 
-    /**
-     * Legacy crypto store used for migration from the legacy crypto to the rust crypto
-     * @private
-     */
-    private readonly legacyCryptoStore?: CryptoStore;
     protected verificationMethods?: string[];
     protected fallbackICEServerAllowed = false;
     protected syncApi?: SlidingSyncSdk | SyncApi;
@@ -1356,6 +1320,12 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
      * that tells us that it has been cancelled, and we should not send it.
      */
     private eventsBeingEncrypted = new Set<string>();
+
+    /**
+     * Callbacks to settle the promise returned by `sendEvent` (or `resendEvent`) for events which are in the
+     * scheduler's queue, keyed by event ID. Called when an event is cancelled via `cancelPendingEvent`.
+     */
+    private readonly queuedEventCancelResolvers = new Map<string, () => void>();
 
     private useE2eForGroupCall = true;
     private toDeviceMessageQueue: ToDeviceMessageQueue;
@@ -1419,26 +1389,22 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             logger: this.logger,
         });
 
-        if (opts.pickleKey) {
-            this.legacyPickleKey = opts.pickleKey;
-        }
-
         this.useLivekitForGroupCalls = Boolean(opts.useLivekitForGroupCalls);
 
         this.scheduler = opts.scheduler;
         if (this.scheduler) {
             this.scheduler.setProcessFunction(async (eventToSend: MatrixEvent) => {
+                // The event may have been cancelled whilst the scheduler was waiting to retry it.
+                if (eventToSend.status === EventStatus.CANCELLED) return {} as ISendEventResponse;
+
                 const room = this.getRoom(eventToSend.getRoomId());
                 if (eventToSend.status !== EventStatus.SENDING) {
                     this.updatePendingEventStatus(room, eventToSend, EventStatus.SENDING);
                 }
-                const res = await this.sendEventHttpRequest(eventToSend);
-                if (room) {
-                    // ensure we update pending event before the next scheduler run so that any listeners to event id
-                    // updates on the synchronous event emitter get a chance to run first.
-                    room.updatePendingEvent(eventToSend, EventStatus.SENT, res.event_id);
-                }
-                return res;
+                // Events are encrypted once they reach the head of the queue, rather than before being queued, so
+                // that if encrypting or sending an event fails then the events queued after it cannot overtake it.
+                const res = await this.encryptAndSendEventHttpRequest(room, eventToSend);
+                return res ?? ({} as ISendEventResponse);
             });
         }
 
@@ -1466,7 +1432,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
         this.timelineSupport = Boolean(opts.timelineSupport);
 
-        this.legacyCryptoStore = opts.cryptoStore;
         this.verificationMethods = opts.verificationMethods;
         this.cryptoCallbacks = opts.cryptoCallbacks || {};
         this.enableEncryptedStateEvents = opts.enableEncryptedStateEvents ?? false;
@@ -1667,9 +1632,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         const promises: Promise<void>[] = [];
 
         promises.push(this.store.deleteAllData());
-        if (this.legacyCryptoStore) {
-            promises.push(this.legacyCryptoStore.deleteAllData());
-        }
 
         // delete the stores used by the rust matrix-sdk-crypto, in case they were used
         const deleteRustSdkStore = async (): Promise<void> => {
@@ -2062,12 +2024,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             storageKey?: Uint8Array;
             storagePassword?: string;
             caCertsPem?: string;
-            x509Signer?: (item: Uint8Array) => Promise<{
-                signature_bytes: Uint8Array;
-                certificate_chain: string;
-                signature_scheme: "RsaPssSha512";
-            }>;
-            x509Validity?: () => number;
+            x509Signer?: X509SignFn;
+            x509Validity?: X509ValidityFn;
         } = {},
     ): Promise<void> {
         if (this.cryptoBackend) {
@@ -2105,12 +2063,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             storePrefix: args.useIndexedDB === false ? null : (args.cryptoDatabasePrefix ?? RUST_SDK_STORE_PREFIX),
             storeKey: args.storageKey,
             storePassphrase: args.storagePassword,
-
-            legacyCryptoStore: this.legacyCryptoStore,
-            legacyPickleKey: this.legacyPickleKey ?? "DEFAULT_KEY",
-            legacyMigrationProgressListener: (progress: number, total: number): void => {
-                this.emit(CryptoEvent.LegacyCryptoStoreMigrationProgress, progress, total);
-            },
 
             enableEncryptedStateEvents: this.enableEncryptedStateEvents,
 
@@ -2649,26 +2601,43 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     /**
      * Cancel a queued or unsent event.
      *
+     * Pending events which relate to, or redact, the event (such as edits of it) are cancelled too, as they can no
+     * longer be sent. Cancelling an event which has already been cancelled does nothing.
+     *
      * @param event -   Event to cancel
-     * @throws Error if the event is not in QUEUED, NOT_SENT or ENCRYPTING state
+     * @throws Error if the event is not in QUEUED, NOT_SENT, ENCRYPTING or CANCELLED state
      */
     public cancelPendingEvent(event: MatrixEvent): void {
-        if (![EventStatus.QUEUED, EventStatus.NOT_SENT, EventStatus.ENCRYPTING].includes(event.status!)) {
+        // Callers cancelling several events may reach one which was already cancelled along with the event it
+        // relates to.
+        if (event.status === EventStatus.CANCELLED) return;
+        const cancellableStatuses = [EventStatus.QUEUED, EventStatus.NOT_SENT, EventStatus.ENCRYPTING];
+        if (!cancellableStatuses.includes(event.status!)) {
             throw new Error("cannot cancel an event with status " + event.status);
+        }
+
+        const room = this.getRoom(event.getRoomId());
+        for (const dependent of room?.getPendingAssociations(event.getId()!) ?? []) {
+            // Any which cannot be cancelled now will fail to send instead, as they still refer to the cancelled event
+            if (cancellableStatuses.includes(dependent.status!)) this.cancelPendingEvent(dependent);
         }
 
         // If the event is currently being encrypted then remove it from the pending list, to indicate that it should
         // not be sent.
         if (event.status === EventStatus.ENCRYPTING) {
             this.eventsBeingEncrypted.delete(event.getId()!);
-        } else if (this.scheduler && event.status === EventStatus.QUEUED) {
-            // tell the scheduler to forget about it, if it's queued
-            this.scheduler.removeEventFromQueue(event);
+        }
+
+        // Tell the scheduler to forget about it, if it's queued. This includes events which are being encrypted at the
+        // head of the queue, or are waiting to be retried after failing to be encrypted, so that the scheduler can move
+        // on to the next event.
+        if (event.status === EventStatus.QUEUED || event.status === EventStatus.ENCRYPTING) {
+            this.scheduler?.removeEventFromQueue(event);
+            this.queuedEventCancelResolvers.get(event.getId()!)?.();
         }
 
         // then tell the room about the change of state, which will remove it
         // from the room's list of pending events.
-        const room = this.getRoom(event.getRoomId());
         this.updatePendingEventStatus(room, event, EventStatus.CANCELLED);
     }
 
@@ -2967,17 +2936,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             room?.reEmitter.reEmit(localEvent, [MatrixEventEvent.BeforeRedaction]);
         }
 
-        // if this is a relation or redaction of an event
-        // that hasn't been sent yet (e.g. with a local id starting with a ~)
-        // then listen for the remote echo of that event so that by the time
-        // this event does get sent, we have the correct event_id
-        const targetId = localEvent.getAssociatedId();
-        if (targetId?.startsWith("~")) {
-            const target = room?.getPendingEvents().find((e) => e.getId() === targetId);
-            target?.once(MatrixEventEvent.LocalEventIdReplaced, () => {
-                localEvent.updateAssociatedId(target.getId()!);
-            });
-        }
+        // If this relates to (or redacts) an event that hasn't been sent yet (with a local id starting with `~`), the
+        // room points it at the target's remote id once the target is sent; see `Room.updatePendingAssociations`.
 
         const type = localEvent.getType();
         this.logger.debug(
@@ -3015,8 +2975,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         queryDict?: QueryDict,
     ): Promise<ISendEventResponse>;
     /**
-     * Simply sends a delayed event without encrypting it.
-     * TODO: Allow encrypted delayed events, and encrypt them properly
+     * Encrypts the event if necessary, then schedules it as a delayed event.
      * @deprecated Support for {@link SendDelayedEventRequestOpts} has been dropped. Use a numeric delay duration instead.
      * @param delayOpts - Properties of the delay for this event.
      * @returns returns a promise which resolves with the result of the delayed send request
@@ -3028,8 +2987,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         queryDict?: QueryDict,
     ): Promise<SendDelayedEventResponse>;
     /**
-     * Simply sends a delayed event without encrypting it.
-     * TODO: Allow encrypted delayed events, and encrypt them properly
+     * Encrypts the event if necessary, then schedules it as a delayed event.
      * @experimental based on MSC4140
      * @param delayMs - A positive non-zero integer of milliseconds the homeserver should wait before sending the event.
      * @returns returns a promise which resolves with the result of the delayed send request
@@ -3047,54 +3005,39 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         queryDict?: QueryDict,
     ): Promise<ISendEventResponse | SendDelayedEventResponse> {
         if (this.isDelayMsOrOpts(delayOrQueryDict)) {
+            // A delayed event has no local echo in the room, so there is no pending event status to update.
+            this.assertNoLocalEchoReference(event);
+            await this.encryptEventIfNeeded(event, room ?? undefined, false);
             return this.sendDelayedEventHttpRequest(event, this.getDelayMsFromArg(delayOrQueryDict), queryDict);
         }
         queryDict = delayOrQueryDict;
         try {
-            let cancelled: boolean;
-            this.eventsBeingEncrypted.add(event.getId()!);
-            try {
-                await this.encryptEventIfNeeded(event, room ?? undefined);
-            } finally {
-                cancelled = !this.eventsBeingEncrypted.delete(event.getId()!);
-            }
-
-            if (cancelled) {
-                // cancelled via MatrixClient::cancelPendingEvent
-                return {} as ISendEventResponse;
-            }
-
-            // encryptEventIfNeeded may have updated the status from SENDING to ENCRYPTING. If so, we need
-            // to put it back.
-            if (event.status === EventStatus.ENCRYPTING) {
-                this.updatePendingEventStatus(room, event, EventStatus.SENDING);
-            }
-
-            let promise: Promise<ISendEventResponse> | null = null;
-            if (this.scheduler) {
-                // if this returns a promise then the scheduler has control now and will
-                // resolve/reject when it is done. Internally, the scheduler will invoke
-                // processFn which is set to this._sendEventHttpRequest so the same code
-                // path is executed regardless.
-                promise = this.scheduler.queueEvent(event);
-                if (promise && this.scheduler.getQueueForEvent(event)!.length > 1) {
-                    // event is processed FIFO so if the length is 2 or more we know
-                    // this event is stuck behind an earlier event.
-                    this.updatePendingEventStatus(room, event, EventStatus.QUEUED);
+            // If this returns a promise then the scheduler has control now and will resolve/reject when it is done.
+            // The event must be queued *before* it is encrypted (which is asynchronous, and may fail), so that events
+            // are sent in the order they were queued. Internally, the scheduler will invoke the process function set in
+            // the constructor, which encrypts and sends the event via `encryptAndSendEventHttpRequest`.
+            const queuedPromise = this.scheduler?.queueEvent(event);
+            if (queuedPromise) {
+                // If the event is cancelled (via MatrixClient::cancelPendingEvent) whilst it is in the queue, the
+                // scheduler will not settle its promise, so we resolve it ourselves.
+                // Note that the ID must be captured now, as it is replaced with the remote ID once the event is sent.
+                const localEventId = event.getId()!;
+                const cancelled = Promise.withResolvers<ISendEventResponse>();
+                this.queuedEventCancelResolvers.set(localEventId, () => cancelled.resolve({} as ISendEventResponse));
+                try {
+                    if (this.scheduler!.getQueueForEvent(event)!.length > 1) {
+                        // event is processed FIFO so if the length is 2 or more we know
+                        // this event is stuck behind an earlier event.
+                        this.updatePendingEventStatus(room, event, EventStatus.QUEUED);
+                    }
+                    return await Promise.race([queuedPromise, cancelled.promise]);
+                } finally {
+                    this.queuedEventCancelResolvers.delete(localEventId);
                 }
             }
 
-            if (!promise) {
-                promise = this.sendEventHttpRequest(event, queryDict);
-                if (room) {
-                    promise = promise.then((res) => {
-                        room.updatePendingEvent(event, EventStatus.SENT, res["event_id"]);
-                        return res;
-                    });
-                }
-            }
-
-            return await promise;
+            const res = await this.encryptAndSendEventHttpRequest(room, event, queryDict);
+            return res ?? ({} as ISendEventResponse);
         } catch (err) {
             this.logger.error("Error sending event", err);
             try {
@@ -3113,7 +3056,65 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
     }
 
-    private async encryptEventIfNeeded(event: MatrixEvent, room?: Room): Promise<void> {
+    /**
+     * Encrypts the event if necessary, sends it, and marks the pending event as sent.
+     *
+     * @returns the result of the send request, or `null` if the event was cancelled (via
+     *     {@link MatrixClient#cancelPendingEvent}) whilst it was being encrypted.
+     */
+    private async encryptAndSendEventHttpRequest(
+        room: Room | null,
+        event: MatrixEvent,
+        queryDict?: QueryDict,
+    ): Promise<ISendEventResponse | null> {
+        this.assertNoLocalEchoReference(event);
+
+        let cancelled: boolean;
+        this.eventsBeingEncrypted.add(event.getId()!);
+        try {
+            await this.encryptEventIfNeeded(event, room ?? undefined);
+        } finally {
+            cancelled = !this.eventsBeingEncrypted.delete(event.getId()!);
+        }
+
+        if (cancelled) {
+            // cancelled via MatrixClient::cancelPendingEvent
+            return null;
+        }
+
+        // encryptEventIfNeeded may have updated the status from SENDING to ENCRYPTING. If so, we need
+        // to put it back.
+        if (event.status === EventStatus.ENCRYPTING) {
+            this.updatePendingEventStatus(room, event, EventStatus.SENDING);
+        }
+
+        const res = await this.sendEventHttpRequest(event, queryDict);
+        // ensure we update pending event before the next scheduler run so that any listeners to event id
+        // updates on the synchronous event emitter get a chance to run first.
+        room?.updatePendingEvent(event, EventStatus.SENT, res.event_id);
+        return res;
+    }
+
+    /**
+     * Throws if the event relates to, or redacts, a local echo which has not been sent yet.
+     *
+     * The local echo's placeholder id (starting with `~`) means nothing to other clients, so it must never be sent.
+     * This can happen if the event is sent before its target, for example if it is resent first after both failed,
+     * or if its target was cancelled.
+     */
+    private assertNoLocalEchoReference(event: MatrixEvent): void {
+        const localId = [event.getAssociatedId(), event.getRelation()?.event_id].find((id) => id?.startsWith("~"));
+        if (localId) {
+            throw new Error(`Cannot send event ${event.getId()} as it refers to unsent local echo ${localId}`);
+        }
+    }
+
+    /**
+     * Encrypts the event in place if the room requires it.
+     * @param updatePendingStatus - Whether to mark the event as `ENCRYPTING` while it is being encrypted. Pass
+     *     `false` for events that are not pending events of the room, such as delayed events.
+     */
+    private async encryptEventIfNeeded(event: MatrixEvent, room?: Room, updatePendingStatus = true): Promise<void> {
         // If the room is unknown, we cannot encrypt for it
         if (!room) return;
 
@@ -3130,7 +3131,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             throw new Error("This room is configured to use encryption, but your client does not support encryption.");
         }
 
-        this.updatePendingEventStatus(room, event, EventStatus.ENCRYPTING);
+        if (updatePendingStatus) this.updatePendingEventStatus(room, event, EventStatus.ENCRYPTING);
         await this.cryptoBackend.encryptEvent(event, room);
     }
 
@@ -3334,8 +3335,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
      * @param opts - Redact options
      * @returns Promise which resolves: TODO
      * @returns Rejects: with an error response.
-     * @throws Error if called with `with_rel_types` (MSC3912) but the server does not support it.
-     *         Callers should check whether the server supports MSC3912 via `MatrixClient.canSupport`.
      * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
      * @see MatrixSafetyError
      */
@@ -3367,22 +3366,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
         const reason = opts?.reason;
         const content: IContent = { reason };
-
-        if (opts?.with_rel_types !== undefined) {
-            if (this.canSupport.get(Feature.RelationBasedRedactions) === ServerSupport.Unsupported) {
-                throw new Error(
-                    "Server does not support relation based redactions " +
-                        `roomId ${roomId} eventId ${eventId} txnId: ${txnId as string} threadId ${threadId}`,
-                );
-            }
-
-            const withRelTypesPropName =
-                this.canSupport.get(Feature.RelationBasedRedactions) === ServerSupport.Stable
-                    ? MSC3912_RELATION_BASED_REDACTIONS_PROP.stable!
-                    : MSC3912_RELATION_BASED_REDACTIONS_PROP.unstable!;
-
-            content[withRelTypesPropName] = opts.with_rel_types;
-        }
 
         return this.sendCompleteEvent({
             roomId,
@@ -3722,6 +3705,9 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         content: TimelineEvents[K] & { msc4354_sticky_key?: string },
         txnId?: string,
     ): Promise<SendDelayedEventResponse> {
+        if (!isValidStickyDuration(stickDuration)) {
+            throw new Error("Sticky duration must be a positive integer");
+        }
         if (!(await this.doesServerSupportUnstableFeature(UNSTABLE_MSC4140_DELAYED_EVENTS))) {
             throw new UnsupportedDelayedEventsEndpointError(
                 "Server does not support the delayed events API",
@@ -3806,6 +3792,9 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         content: TimelineEvents[K] & { msc4354_sticky_key?: string },
         txnId?: string,
     ): Promise<ISendEventResponse> {
+        if (!isValidStickyDuration(stickDuration)) {
+            throw new Error("Sticky duration must be a positive integer");
+        }
         // Claim our place in the send order before anything asynchronous, so that concurrent calls go out in the
         // order they were made. The server support check can take a different number of ticks per call.
         return this.stickyEventSendQueue.enqueue(roomId, eventType, content.msc4354_sticky_key, async () => {
@@ -4506,6 +4495,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         });
         const response = await this.http.authedRequest<EmptyObject>(Method.Post, path);
         if (deleteRoom) {
+            this.store.getRoom(roomId)?.dispose();
             this.store.removeRoom(roomId);
             this.emit(ClientEvent.DeleteRoom, roomId);
         }
@@ -5471,7 +5461,12 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
                     const timelineSet = eventTimeline.getTimelineSet();
                     const [timelineEvents, , unknownRelations] = room.partitionThreadedEvents(matrixEvents);
-                    timelineSet.addEventsToTimeline(timelineEvents, backwards, false, eventTimeline, token);
+                    // If the timeline set includes thread events, add both the main timeline and thread events,
+                    // keeping them in the order the server returned them.
+                    const eventsToAdd = timelineSet.includeThreadedEvents
+                        ? matrixEvents.filter((ev) => !unknownRelations.includes(ev))
+                        : timelineEvents;
+                    timelineSet.addEventsToTimeline(eventsToAdd, backwards, false, eventTimeline, token);
                     this.processAggregatedTimelineEvents(room, timelineEvents);
                     this.processThreadRoots(
                         room,
@@ -6511,21 +6506,28 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
     /**
      * Returns a set of configured RTC transports supported by the homeserver.
-     * Requires the homeserver to advertise `org.matrix.msc4143` in `/versions`.
+     * Requires the homeserver to advertise `org.matrix.msc4143` or
+     * `org.matrix.msc4143.stable` in `/versions`.
      * @throws A M_UNRECOGNIZED error if not supported by the homeserver.
      */
-    public async _unstable_getRTCTransports(): Promise<Transport[]> {
-        if (!(await this.doesServerSupportUnstableFeature("org.matrix.msc4143"))) {
+    public async getRTCTransports(): Promise<Transport[]> {
+        if (await this.doesServerSupportUnstableFeature("org.matrix.msc4143.stable")) {
+            return (
+                await this.http.authedRequest<{
+                    transports: Transport[];
+                }>(Method.Get, "/rtc/transports", undefined, undefined, { prefix: ClientPrefix.V1 })
+            ).transports;
+        } else if (await this.doesServerSupportUnstableFeature("org.matrix.msc4143")) {
+            return (
+                await this.http.authedRequest<{
+                    rtc_transports: Transport[];
+                }>(Method.Get, "/rtc/transports", undefined, undefined, {
+                    prefix: `${ClientPrefix.Unstable}/org.matrix.msc4143`,
+                })
+            ).rtc_transports;
+        } else {
             throw new MatrixError({ errcode: "M_UNRECOGNIZED", error: "Server does not support RTC transports" }, 404);
         }
-
-        return (
-            await this.http.authedRequest<{
-                rtc_transports: Transport[];
-            }>(Method.Get, "/rtc/transports", undefined, undefined, {
-                prefix: `${ClientPrefix.Unstable}/org.matrix.msc4143`,
-            })
-        ).rtc_transports;
     }
 
     /**
@@ -6542,15 +6544,19 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
      * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_FORBIDDEN error if we (or, when
      * federating, our homeserver) are not joined to the room, or a M_INVALID_PARAM error if `url` is not one
      * of the answering server's SFUs.
+     * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
      */
-    public async _unstable_getLivekitToken(body: LivekitGetTokenRequest): Promise<LivekitGetTokenResponse> {
-        // There is no /versions flag to check for support, so we just have to attempt a request.
+    public async getLivekitToken(body: LivekitGetTokenRequest): Promise<LivekitGetTokenResponse> {
+        // There is no unstable /versions flag so we always attempt to hit the unstable endpoint when falling back.
+        const prefix = (await this.doesServerSupportUnstableFeature("org.matrix.msc4195.stable"))
+            ? ClientPrefix.V1
+            : `${ClientPrefix.Unstable}/io.element.msc4195`;
         return await this.http.authedRequest<LivekitGetTokenResponse>(
             Method.Post,
             "/rtc/livekit/get_token",
             undefined,
             body,
-            { prefix: `${ClientPrefix.Unstable}/io.element.msc4195` },
+            { prefix },
         );
     }
 
@@ -6568,15 +6574,19 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
      * we are connected to.
      * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_BAD_JSON error if the delayed
      * event's timeout is below one hour, or a M_INVALID_PARAM error if `url` is not one of the homeserver's SFUs.
+     * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
      */
-    public async _unstable_delegateDelayedLeave(body: LivekitDelegateDelayedLeaveRequest): Promise<EmptyObject> {
-        // There is no /versions flag to check for support, so we just have to attempt a request.
+    public async delegateDelayedLeave(body: LivekitDelegateDelayedLeaveRequest): Promise<EmptyObject> {
+        // There is no unstable /versions flag so we always attempt to hit the unstable endpoint when falling back.
+        const prefix = (await this.doesServerSupportUnstableFeature("org.matrix.msc4195.stable"))
+            ? ClientPrefix.V1
+            : `${ClientPrefix.Unstable}/io.element.msc4195`;
         return await this.http.authedRequest<EmptyObject>(
             Method.Post,
             "/rtc/livekit/delegate_delayed_leave",
             undefined,
             body,
-            { prefix: `${ClientPrefix.Unstable}/io.element.msc4195` },
+            { prefix },
         );
     }
 
@@ -6606,7 +6616,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         const serverVersions = await this.serverVersionsPromise;
         this.canSupport = await buildFeatureSupportMap(serverVersions);
 
-        return this.serverVersionsPromise;
+        return serverVersions;
     }
 
     /**
@@ -7805,7 +7815,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
         let profile: SyncUserProfile;
         try {
-            profile = (await this.http.authedRequest(
+            profile = await this.http.authedRequest<SyncUserProfile>(
                 Method.Get,
                 utils.encodeUri("/profile/$userId/$key", { $userId: userId, $key: key }),
                 undefined,
@@ -7813,7 +7823,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
                 {
                     prefix: await this.getExtendedProfileRequestPrefix(),
                 },
-            )) as SyncUserProfile;
+            );
         } catch (e) {
             if (e instanceof MatrixError && e.httpStatus === 404 && e.errcode === "M_NOT_FOUND") {
                 // The key is not set on the profile (or the profile does not exist).

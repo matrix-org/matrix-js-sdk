@@ -32,12 +32,16 @@ export interface EncryptionKeyEntry {
 }
 
 /**
- * The mxID, deviceId and membership timestamp of a RTC session participant.
+ * Information on a participant.
+ *
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
 export type ParticipantDeviceInfo = {
     userId: string;
     deviceId: string;
     membershipTs: number;
+    isStickyMembership?: boolean;
 };
 
 /**
@@ -70,10 +74,37 @@ export interface EncryptionKeysEventContent {
 }
 
 /**
- * The content of an `m.rtc.encryption_key` to-device event (sent with the unstable type
- * {@link EventType.CallEncryptionKeysPrefix}).
+ * The content of an `m.rtc.encryption_key` to-device event.
  *
- * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
+ */
+export interface RTCEncryptionKeyToDeviceEventContent {
+    /** The ID of the room that the slot is located in. */
+    room_id: string;
+    /** The `member.id` value of the sender's `m.rtc.member` event. */
+    member_id: string;
+    /** The key material. */
+    media_key: RTCEncryptionKeyMediaKey;
+    member: {
+        /**
+         * The device ID the sender claims to have sent their membership event from.
+         *
+         * Not part of the MSC but still required for now because the widget API does not expose encryption
+         * metadata. Therefore, it would be impossible to determine the sending device otherwise.
+         *
+         * This can only be resolved once Element Call stops relying on widgets. See
+         * https://github.com/element-hq/element-call/issues/4468 for further details.
+         */
+        claimed_device_id: string;
+    };
+}
+
+/**
+ * The content of an `io.element.call.encryption_keys` to-device event.
+ *
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
 export interface EncryptionKeysToDeviceEventContent {
     /** The ID of the room that the slot is located in. */
@@ -117,7 +148,8 @@ export interface EncryptionKeysToDeviceEventContent {
 /**
  * The key material shared in an `m.rtc.encryption_key` to-device event.
  *
- * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
 export interface RTCEncryptionKeyMediaKey {
     /**
@@ -146,9 +178,13 @@ export type RTCNotificationType = "ring" | "notification";
 
 /**
  * Represents the intention of the call from the perspective of the sending user.
- * May be any string, although `"audio"` and `"video"` are commonly accepted values.
+ * May be any string, although `"m.audio"` and `"m.video"` are the stable values
+ * specified in MSC4196.
+ *
+ * @experimental Part of [MSC4196](https://github.com/matrix-org/matrix-spec-proposals/pull/4196),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
-export type RTCCallIntent = "audio" | "video" | string;
+export type RTCCallIntent = "m.audio" | "m.video" | (string & {});
 
 /**
  * Represents one kind of media a member's device is capable of handling.
@@ -427,7 +463,7 @@ async function checkCallNotificationReceivingRules(
  */
 function* ownMembershipEvents(room: RTCNotificationValidationContext["room"], userId: string): Iterable<MatrixEvent> {
     for (const stickyEvent of room._unstable_getStickyEvents()) {
-        if (stickyEvent.getType() === EventType.RTCMembership && stickyEvent.getSender() === userId) {
+        if (stickyEvent.getType() === EventType.RTCMembershipStable && stickyEvent.getSender() === userId) {
             yield stickyEvent;
         }
     }

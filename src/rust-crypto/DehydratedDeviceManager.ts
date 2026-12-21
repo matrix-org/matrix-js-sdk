@@ -72,6 +72,10 @@ const DEHYDRATION_INTERVAL = 7 * 24 * 60 * 60 * 1000;
 export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevicesEvents, DehydratedDevicesEventMap> {
     /** the ID of the interval for periodically replacing the dehydrated device */
     private intervalId?: ReturnType<typeof setInterval>;
+    /**
+     * The timestamp of the next scheduled dehydration.
+     */
+    private nextScheduledDehydration: Date | null = null;
 
     public constructor(
         private readonly logger: Logger,
@@ -79,6 +83,8 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         private readonly http: MatrixHttpApi<IHttpOpts & { onlyData: true }>,
         private readonly outgoingRequestProcessor: OutgoingRequestProcessor,
         private readonly secretStorage: ServerSideSecretStorage,
+        /** Push the named secret to our other verified devices. */
+        private readonly pushSecret: (name: string) => Promise<void>,
     ) {
         super();
     }
@@ -185,9 +191,23 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
     }
 
     /**
+     * @returns `true` if the local crypto store holds the dehydration key, `false` otherwise.
+     */
+    public async isKeyCached(): Promise<boolean> {
+        return this.withDehydratedDevices(async (devices) => {
+            const cachedKey = await devices.getDehydratedDeviceKey();
+            const hasKeyCached = cachedKey !== undefined;
+            // Don't keep the key around for any longer than we need.
+            cachedKey?.free();
+            return hasKeyCached;
+        });
+    }
+
+    /**
      * Reset the dehydration key.
      *
-     * Creates a new key and stores it in secret storage.
+     * Creates a new key, stores it in secret storage, and pushes it to our
+     * other verified devices.
      *
      * @returns The newly-generated key.
      */
@@ -196,6 +216,14 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         await this.secretStorage.store(SECRET_STORAGE_NAME, key.toBase64());
         // Also cache it in the rust SDK's crypto store.
         await this.cacheKey(key);
+
+        // The key is already saved, so a failed push must not fail the reset.
+        // Other devices can still fetch the key from secret storage.
+        try {
+            await this.pushSecret(SECRET_STORAGE_NAME);
+        } catch (e) {
+            this.logger.warn("dehydration: Error pushing key to other devices:", e);
+        }
         return key;
     }
 
@@ -352,11 +380,21 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
 
         await this.createAndUploadDehydratedDevice();
         this.intervalId = setInterval(() => {
+            this.nextScheduledDehydration = new Date(Date.now() + DEHYDRATION_INTERVAL);
             this.createAndUploadDehydratedDevice().catch((error) => {
                 this.emit(CryptoEvent.DehydratedDeviceRotationError, error.message);
                 this.logger.error("Error creating dehydrated device:", error);
             });
         }, DEHYDRATION_INTERVAL);
+        this.nextScheduledDehydration = new Date(Date.now() + DEHYDRATION_INTERVAL);
+    }
+
+    /**
+     * @returns The timestamp of the next scheduled dehydration, or `null` if no
+     * dehydration has been scheduled.
+     */
+    public getNextScheduledDehydration(): Date | null {
+        return this.nextScheduledDehydration;
     }
 
     /**
@@ -368,6 +406,7 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         if (this.intervalId) {
             clearInterval(this.intervalId);
             this.intervalId = undefined;
+            this.nextScheduledDehydration = null;
         }
     }
 

@@ -47,7 +47,21 @@ import {
     type SessionMembershipData,
 } from "./membershipData/index.ts";
 import { computeSlotId } from "./utils.ts";
+import {
+    isUnstableLivekitTransport,
+    LEGACY_LIVEKIT_TRANSPORT_TYPE,
+    LIVEKIT_TRANSPORT_TYPE,
+} from "./LivekitTransport.ts";
 import { deepCompare } from "../utils.ts";
+import { toStableCallIntent, toUnstableCallIntent } from "./CallIntent.ts";
+
+/** Keys of {@link SessionConfig.applicationData} which the SDK writes itself regardless of the application type. */
+const GLOBALLY_RESERVED_APPLICATION_DATA_KEYS: readonly string[] = ["type"];
+
+/** Keys of {@link SessionConfig.applicationData} which the SDK writes itself for a given application type. */
+const PER_APP_RESERVED_APPLICATION_DATA_KEYS: ReadonlyMap<string, readonly string[]> = new Map([
+    ["m.call", ["intent", "m.call.intent", "capabilities"]],
+]);
 
 /* MembershipActionTypes:
 On Join:  ───────────────────┐   ┌───────────────(1)───────────┐
@@ -223,7 +237,15 @@ export class MembershipManager
 {
     private activated = false;
     private readonly logger: Logger;
+
+    /**
+     * The intent of the call from the perspective of this user. This may be an audio call, video call or
+     * something else.
+     *
+     * This carries the stable identifiers (`m.audio`, `m.video`)
+     */
     protected callIntent: RTCCallIntent | undefined;
+
     protected callCapabilities: RTCCallCapability[] | undefined;
     protected applicationData: Record<string, unknown> | undefined;
 
@@ -334,10 +356,11 @@ export class MembershipManager
         if (!this.activated || !this.ownMembership) {
             throw Error("You cannot update your intent before joining the call");
         }
-        if (this.ownMembership.callIntent === callIntent) {
+        const intent = toStableCallIntent(callIntent);
+        if (this.ownMembership.intent === intent) {
             return; // No-op
         }
-        this.callIntent = callIntent;
+        this.callIntent = intent;
         // Kick off a new membership event as a result.
         await this.sendJoinEvent();
     }
@@ -346,11 +369,30 @@ export class MembershipManager
         if (!this.activated || !this.ownMembership) {
             throw Error("You cannot update your application data before joining the call");
         }
-        if (deepCompare(this.applicationData ?? {}, applicationData)) {
+        const sanitized = this.stripReservedApplicationData(applicationData);
+        if (deepCompare(this.applicationData ?? {}, sanitized)) {
             return; // No-op
         }
-        this.applicationData = applicationData;
+        this.applicationData = sanitized;
         await this.sendJoinEvent();
+    }
+
+    /** Drops the keys the SDK writes itself from an application data record. */
+    private stripReservedApplicationData(
+        applicationData: Record<string, unknown> | undefined,
+    ): Record<string, unknown> | undefined {
+        if (applicationData === undefined) return undefined;
+        const reserved = [
+            ...GLOBALLY_RESERVED_APPLICATION_DATA_KEYS,
+            ...(PER_APP_RESERVED_APPLICATION_DATA_KEYS.get(this.slotDescription.application) ?? []),
+        ].filter((key) => applicationData[key] !== undefined);
+        if (reserved.length === 0) return applicationData;
+        this.logger.warn(
+            `Ignoring reserved keys in applicationData: ${reserved.join(", ")}. Use the dedicated join options instead.`,
+        );
+        const sanitized = { ...applicationData };
+        for (const key of reserved) delete sanitized[key];
+        return sanitized;
     }
 
     /**
@@ -361,7 +403,7 @@ export class MembershipManager
      */
     public constructor(
         private readonly joinConfig: (SessionConfig & MembershipConfig) | undefined,
-        protected readonly room: Pick<Room, "roomId" | "getVersion">,
+        protected readonly room: Pick<Room, "roomId">,
         protected readonly client: MembershipManagerClient,
         public readonly slotDescription: SlotDescription,
         parentLogger?: Logger,
@@ -377,9 +419,9 @@ export class MembershipManager
         // we keep it as a string for now for backwards compatibility.
         this.stateKey = this.makeMembershipStateKey(userId, deviceId);
         this.state = MembershipManager.defaultState;
-        this.callIntent = joinConfig?.callIntent;
+        this.callIntent = toStableCallIntent(joinConfig?.callIntent);
         this.callCapabilities = joinConfig?.callCapabilities;
-        this.applicationData = joinConfig?.applicationData;
+        this.applicationData = this.stripReservedApplicationData(joinConfig?.applicationData);
         this.scheduler = new ActionScheduler((type): Promise<ActionUpdate> => {
             if (this.oldStatus) {
                 // we put this at the beginning of the actions scheduler loop handle callback since it is a loop this
@@ -485,8 +527,10 @@ export class MembershipManager
             }
             case MembershipActionType.RestartDelayedEvent: {
                 if (!this.state.delayId) {
-                    // Delay id got reset. This action was used to check if the hs canceled the delayed event when the join state got sent.
-                    return createInsertActionUpdate(MembershipActionType.SendDelayedEvent);
+                    // We joined without a delayed event because the server refused it, so there is nothing to check.
+                    // Sending it again would fail the same way, but now with our membership in place, where that
+                    // failure is fatal. The action still runs right after the join, so the Connected status gets emitted.
+                    return {};
                 }
                 return this.restartDelayedEvent(this.state.delayId);
             }
@@ -1009,7 +1053,7 @@ export class MembershipManager
 
     // HELPERS
     /**
-     * this creates `${localUserId}_${localDeviceId}_${this.slotDescription.application}${this.slotDescription.id}`
+     * this creates `_${localUserId}_${localDeviceId}_${this.slotDescription.application}${this.slotDescription.id}`
      * which is not compatible with membershipID of session type member events. They have to be `${localUserId}:${localDeviceId}`
      */
     private makeMembershipStateKey(localUserId: string, localDeviceId: string): string {
@@ -1018,12 +1062,8 @@ export class MembershipManager
         const application = this.slotDescription.application;
         const needsEmptyStringRoomFix = application === "m.call" && this.slotDescription.id === "ROOM";
         const slotId = needsEmptyStringRoomFix ? "" : this.slotDescription.id;
-        const stateKey = `${localUserId}_${localDeviceId}_${application}${slotId}`;
-        if (/^org\.matrix\.msc(3757|3779)\b/.exec(this.room.getVersion())) {
-            return stateKey;
-        } else {
-            return `_${stateKey}`;
-        }
+        // Prefixed with _ as the auth rules reject state keys starting with @ unless they are exactly the sender's ID
+        return `_${localUserId}_${localDeviceId}_${application}${slotId}`;
     }
 
     /**
@@ -1051,10 +1091,16 @@ export class MembershipManager
             // assign those values to the media participant for those versions.
             "membershipID": `${this.userId}:${this.deviceId}`,
             expires,
-            "m.call.intent": this.callIntent,
+            // Only include the unstable intent property on legacy state events.
+            "m.call.intent": toUnstableCallIntent(this.callIntent),
             ...(this.callCapabilities !== undefined ? { capabilities: this.callCapabilities } : {}),
             "focus_active": { type: "livekit", focus_selection: "multi_sfu" } as const,
-            "foci_preferred": this.publishedTransports,
+            // Always publish LiveKit transports under the legacy `livekit` type. Clients that only know `livekit` use the
+            // first preferred focus via CallMembership.getTransport. Ruma-based clients that only know `livekit` fail to
+            // parse the whole membership if it contains `m.livekit`.
+            "foci_preferred": this.publishedTransports.map((t) =>
+                isUnstableLivekitTransport(t) ? { ...t, type: LEGACY_LIVEKIT_TRANSPORT_TYPE } : t,
+            ),
             ...(ownMembership !== undefined ? { created_ts: ownMembership.createdTs() } : undefined),
         };
     }
@@ -1387,7 +1433,7 @@ export class MembershipManager
 export class StickyEventMembershipManager extends MembershipManager {
     public constructor(
         joinConfig: (SessionConfig & MembershipConfig) | undefined,
-        room: Pick<Room, "getLiveTimeline" | "roomId" | "getVersion">,
+        room: Pick<Room, "getLiveTimeline" | "roomId">,
         private readonly clientWithSticky: MembershipManagerClient &
             Pick<MatrixClient, "_unstable_sendStickyEvent" | "_unstable_sendStickyDelayedEvent">,
         sessionDescription: SlotDescription,
@@ -1405,7 +1451,7 @@ export class StickyEventMembershipManager extends MembershipManager {
             MEMBERSHIP_STICKY_DURATION_MS,
             this.delayedLeaveEventDelayMs,
             null,
-            EventType.RTCMembership,
+            EventType.RTCMembershipStable,
             this.makeMyLeftMembership(),
         );
 
@@ -1416,8 +1462,8 @@ export class StickyEventMembershipManager extends MembershipManager {
             this.room.roomId,
             MEMBERSHIP_STICKY_DURATION_MS,
             null,
-            EventType.RTCMembership,
-            { slot_id: computeSlotId(this.slotDescription), ...myMembership, msc4354_sticky_key: this.memberId },
+            EventType.RTCMembershipStable,
+            { ...(myMembership as RtcMembershipData), msc4354_sticky_key: this.memberId },
         );
     };
 
@@ -1426,7 +1472,7 @@ export class StickyEventMembershipManager extends MembershipManager {
             this.room.roomId,
             MEMBERSHIP_STICKY_DURATION_MS,
             null,
-            EventType.RTCMembership,
+            EventType.RTCMembershipStable,
             this.makeMyLeftMembership(),
         );
 
@@ -1452,11 +1498,18 @@ export class StickyEventMembershipManager extends MembershipManager {
             application: {
                 ...this.applicationData,
                 type: this.slotDescription.application,
-                ...(this.callIntent ? { "m.call.intent": this.callIntent } : {}),
+                ...(this.callIntent ? { intent: this.callIntent } : {}),
                 ...(this.callCapabilities !== undefined ? { capabilities: this.callCapabilities } : {}),
             },
             slot_id: computeSlotId(this.slotDescription),
-            transports: { published: this.publishedTransports, can_subscribe: ["livekit"] },
+            transports: {
+                // Publish LiveKit transports under the stable `m.livekit` type only. Callers may still list the
+                // same transport under both the legacy and the stable type, so drop the duplicates this creates.
+                published: this.publishedTransports
+                    .map((t) => (isUnstableLivekitTransport(t) ? { ...t, type: LIVEKIT_TRANSPORT_TYPE } : t))
+                    .filter((t, index, all) => all.findIndex((other) => deepCompare(other, t)) === index),
+                can_subscribe: [LIVEKIT_TRANSPORT_TYPE],
+            },
             member: { device_id: this.deviceId, user_id: this.userId, id: this.memberId, membership: "join" },
         };
     }

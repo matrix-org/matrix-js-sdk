@@ -143,7 +143,6 @@ export function makeMockRoom(
         getLiveTimeline: vi.fn().mockReturnValue({
             getState: vi.fn().mockReturnValue(roomState),
         }),
-        getVersion: vi.fn().mockReturnValue("default"),
         _unstable_getStickyEvents: vi
             .fn()
             .mockImplementation(() =>
@@ -159,7 +158,7 @@ export function makeMockRoom(
 function makeMockRoomState(membershipData: MembershipData[], roomId: string, slotEvent?: MatrixEvent) {
     const events = membershipData.map((m) => mockRTCEvent(m, roomId));
     const keysAndEvents = events.map((e) => {
-        const data = e.getContent() as SessionMembershipData;
+        const data = e.getContent<SessionMembershipData>();
         return [`_${e.sender?.userId}_${data.device_id}`];
     });
 
@@ -258,7 +257,7 @@ export function mockRTCEvent(
 ): MatrixEvent {
     return {
         ...makeMockEvent(
-            stickyDuration !== undefined ? EventType.RTCMembership : EventType.GroupCallMemberPrefix,
+            stickyDuration !== undefined ? EventType.RTCMembershipStable : EventType.GroupCallMemberPrefix,
             sender,
             roomId,
             membershipData,
@@ -278,11 +277,4 @@ export function mockCallMembership(
     vi.mocked(ev.getContent).mockReturnValue(membershipData);
     const data = CallMembership.membershipDataFromMatrixEvent(ev);
     return new CallMembership(ev, data, backendIdentities, "(deprecated)");
-}
-
-export function makeKey(id: number, key: string): { key: string; index: number } {
-    return {
-        key: key,
-        index: id,
-    };
 }
