@@ -1,3 +1,52 @@
+Changes in [45.4.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.4.0) (2026-12-17)
+==================================================================================================
+**SECURITY** @matrix-org/matrix-sdk-crypto-wasm to v19.3.1, which includes the following changes relevant to this library:
+
++ MATRIXSEC-2026-1882 (Critical, [GHSA-f7mj-mq4w-h54w](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-f7mj-mq4w-h54w))
+
++ MATRIXSEC-2026-1897 (Critical, [GHSA-45gv-27rj-p9hg](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-45gv-27rj-p9hg))
+
++ MATRIXSEC-2026-1903 (Critical, [GHSA-847h-2gmw-xp5h](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-847h-2gmw-xp5h))
+
++ MATRIXSEC-2026-1894 (Critical, [GHSA-88h7-52fr-r3r8](https://github.com/matrix-org/matrix-rust-sdk/security/advisories/GHSA-88h7-52fr-r3r8))
+
++ [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650)
+
+Changes in [45.3.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.3.0) (2026-12-15)
+==================================================================================================
+## 🦖 Deprecations
+
+* Mark RESTORE\_BACKUP\_ERROR\_BAD\_KEY as deprecated ([#5702](https://github.com/matrix-org/matrix-js-sdk/pull/5702)). Contributed by @richvdh.
+
+## ✨ Features
+
+* Expose a way to make an authenticated fetch ([#5751](https://github.com/matrix-org/matrix-js-sdk/pull/5751)). Contributed by @Half-Shot.
+* Handle relations to in-flight events better ([#5748](https://github.com/matrix-org/matrix-js-sdk/pull/5748)). Contributed by @t3chguy.
+* Expose a room's effective retention lifetime ([#5596](https://github.com/matrix-org/matrix-js-sdk/pull/5596)). Contributed by @marc-merino.
+* Stop key backup setup and deletion after client stop ([#5725](https://github.com/matrix-org/matrix-js-sdk/pull/5725)). Contributed by @basnijholt.
+* Add support for stable m.rtc.encryption\_key to-device message ([#5711](https://github.com/matrix-org/matrix-js-sdk/pull/5711)). Contributed by @Johennes.
+* Stop key backup work after client stop ([#5724](https://github.com/matrix-org/matrix-js-sdk/pull/5724)). Contributed by @basnijholt.
+* Add support for stable m.rtc.member events (breaking previous users of the unstable sticky event type) ([#5713](https://github.com/matrix-org/matrix-js-sdk/pull/5713)). Contributed by @Johennes.
+* Update safe room versions to include up to v12 ([#5729](https://github.com/matrix-org/matrix-js-sdk/pull/5729)). Contributed by @Half-Shot.
+* Persist IndexedDB sync data in a single transaction ([#5720](https://github.com/matrix-org/matrix-js-sdk/pull/5720)). Contributed by @basnijholt.
+* Keep fetch abort listeners until response body is read ([#5718](https://github.com/matrix-org/matrix-js-sdk/pull/5718)). Contributed by @basnijholt.
+* Add the ability for TimelineSet to `includeThreadedEvents` ([#5717](https://github.com/matrix-org/matrix-js-sdk/pull/5717)). Contributed by @t3chguy.
+* Switch to stable prefix for state\_after ([#5692](https://github.com/matrix-org/matrix-js-sdk/pull/5692)). Contributed by @dbkr.
+
+## 🐛 Bug Fixes
+
+* Prevent HTTP timeout timers from delaying Node.js process exit ([#5697](https://github.com/matrix-org/matrix-js-sdk/pull/5697)). Contributed by @xuanda0201.
+* MatrixRTC: Don't resend delayed leave event after joining without one ([#5759](https://github.com/matrix-org/matrix-js-sdk/pull/5759)). Contributed by @toger5.
+* Fix getVersions() resolving to undefined when setAccessToken() clears the cache ([#5749](https://github.com/matrix-org/matrix-js-sdk/pull/5749)). Contributed by @shyamsharmas124-commits.
+* Re-order identity reset steps to preserve backups and 4S ([#5747](https://github.com/matrix-org/matrix-js-sdk/pull/5747)). Contributed by @kaylendog.
+* Fix message send ordering issues ([#5716](https://github.com/matrix-org/matrix-js-sdk/pull/5716)). Contributed by @t3chguy.
+* Clear the sync store and start afresh if it cannot be read ([#5712](https://github.com/matrix-org/matrix-js-sdk/pull/5712)). Contributed by @OolaaPleur.
+* Remove `vitest/types` from `types` in `tsconfig.build.json` ([#5722](https://github.com/matrix-org/matrix-js-sdk/pull/5722)). Contributed by @kaylendog.
+* Fix redaction issues for sticky events ([#5637](https://github.com/matrix-org/matrix-js-sdk/pull/5637)). Contributed by @Johennes.
+* Type check the published declarations ([#5681](https://github.com/matrix-org/matrix-js-sdk/pull/5681)). Contributed by @Half-Shot.
+* Avoid checking delayed events support through /versions from embedded client ([#5704](https://github.com/matrix-org/matrix-js-sdk/pull/5704)). Contributed by @Johennes.
+
+
 Changes in [45.2.0](https://github.com/matrix-org/matrix-js-sdk/releases/tag/v45.2.0) (2026-11-24)
 ==================================================================================================
 ## ✨ Features

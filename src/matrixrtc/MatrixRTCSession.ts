@@ -524,13 +524,7 @@ export class MatrixRTCSession extends TypedEventEmitter<
         >,
         private roomSubset: Pick<
             Room,
-            | "getLiveTimeline"
-            | "roomId"
-            | "getVersion"
-            | "hasMembershipState"
-            | "on"
-            | "off"
-            | "_unstable_getStickyEvents"
+            "getLiveTimeline" | "roomId" | "hasMembershipState" | "on" | "off" | "_unstable_getStickyEvents"
         >,
 
         public readonly slotDescription: SlotDescription,

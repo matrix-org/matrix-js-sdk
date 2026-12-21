@@ -18,6 +18,7 @@ import { type ISavedSync } from "./index.ts";
 import { type IEvent, type IStateEventWithRoomId, type IStoredClientOpts, type ISyncResponse } from "../matrix.ts";
 import { type IndexedToDeviceBatch, type ToDeviceBatchWithTxnId } from "../models/ToDeviceMessage.ts";
 import { type SyncUserProfile, type UserProfileCacheEntry, type UserProfileMetadata } from "../models/user.ts";
+import { type AESEncryptedSecretStoragePayload } from "../@types/AESEncryptedSecretStoragePayload.ts";
 
 export interface IIndexedDBBackend {
     connect(onClose?: () => void): Promise<void>;
@@ -43,7 +44,13 @@ export interface IIndexedDBBackend {
         metadata?: Map<string, UserProfileMetadata>,
     ): Promise<void>;
     removeUserProfiles(userIds: string[]): Promise<void>;
+    getPendingEvents(roomId: string): Promise<StoredPendingEvents | undefined>;
+    setPendingEvents(roomId: string, events: StoredPendingEvents): Promise<void>;
+    removePendingEvents(roomId: string): Promise<void>;
     destroy(): Promise<void>;
 }
+
+/** The pending events of a room as stored: either as they are, or encrypted with the store's `pendingEventsKey`. */
+export type StoredPendingEvents = Partial<IEvent>[] | AESEncryptedSecretStoragePayload;
 
 export type UserTuple = [userId: string, presenceEvent: Partial<IEvent>];

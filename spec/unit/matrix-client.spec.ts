@@ -2882,56 +2882,6 @@ describe("MatrixClient", function () {
 
             await client.redactEvent(roomId, eventId, txnId, { reason });
         });
-
-        describe("when calling with 'with_rel_types'", () => {
-            const eventId = "$event42:example.org";
-
-            it("should raise an error if the server has no support for relation based redactions", async () => {
-                // load supported features
-                await client.getVersions();
-
-                const txnId = client.makeTxnId();
-
-                expect(() => {
-                    client.redactEvent(roomId, eventId, txnId, {
-                        with_rel_types: [RelationType.Reference],
-                    });
-                }).toThrow(
-                    new Error(
-                        "Server does not support relation based redactions " +
-                            `roomId ${roomId} eventId ${eventId} txnId: ${txnId} threadId null`,
-                    ),
-                );
-            });
-
-            // eslint-disable-next-line @vitest/expect-expect
-            it("and the server has unstable support for relation based redactions, it should send 'org.matrix.msc3912.with_relations' in the request body", async () => {
-                unstableFeatures["org.matrix.msc3912"] = true;
-                // load supported features
-                await client.getVersions();
-
-                const txnId = client.makeTxnId();
-
-                httpLookups = [
-                    {
-                        method: "PUT",
-                        path:
-                            `/rooms/${encodeURIComponent(roomId)}/redact/${encodeURIComponent(eventId)}` +
-                            `/${encodeURIComponent(txnId)}`,
-                        expectBody: {
-                            reason: "redaction test",
-                            ["org.matrix.msc3912.with_relations"]: ["m.reference"],
-                        },
-                        data: { event_id: eventId },
-                    },
-                ];
-
-                await client.redactEvent(roomId, eventId, txnId, {
-                    reason: "redaction test",
-                    with_rel_types: [RelationType.Reference],
-                });
-            });
-        });
     });
 
     describe("cancelPendingEvent", () => {
@@ -4323,7 +4273,7 @@ describe("MatrixClient", function () {
                 ]);
             });
 
-            it("Returns the predecessors and subsequent rooms using MSC3945 dynamic room predecessors", () => {
+            it("Returns the predecessors and subsequent rooms using MSC3946 dynamic room predecessors", () => {
                 const [, , room3, , dynRoom1, dynRoom2, dynRoom4, dynRoom5] = createDynamicRoomHistory();
                 const useMsc3946 = true;
                 const verifyLinks = false;
@@ -4738,7 +4688,7 @@ describe("MatrixClient", function () {
     });
 
     describe("MSC4195 LiveKit endpoints", () => {
-        describe.each([["getLivekitToken" as const], ["_unstable_getLivekitToken" as const]])("%s", (method) => {
+        describe("getLivekitToken", () => {
             const body = {
                 url: "wss://livekit.example.com",
                 room_id: "!room:example.com",
@@ -4760,7 +4710,7 @@ describe("MatrixClient", function () {
                         data: { jwt: "thejwt" } satisfies LivekitGetTokenResponse,
                     },
                 ];
-                expect(await client[method](body)).toEqual({ jwt: "thejwt" });
+                expect(await client.getLivekitToken(body)).toEqual({ jwt: "thejwt" });
                 expect(httpLookups.length).toEqual(0);
             });
 
@@ -4783,7 +4733,7 @@ describe("MatrixClient", function () {
                         data: { jwt: "theremotejwt" } satisfies LivekitGetTokenResponse,
                     },
                 ];
-                expect(await client[method](remoteBody)).toEqual({ jwt: "theremotejwt" });
+                expect(await client.getLivekitToken(remoteBody)).toEqual({ jwt: "theremotejwt" });
                 expect(httpLookups.length).toEqual(0);
             });
 
@@ -4800,62 +4750,59 @@ describe("MatrixClient", function () {
                         error: { httpStatus: 400, errcode: "M_INVALID_PARAM" },
                     },
                 ];
-                await expect(client[method]({ ...body, url: "wss://not-an-sfu.example.com" })).rejects.toThrow(
+                await expect(client.getLivekitToken({ ...body, url: "wss://not-an-sfu.example.com" })).rejects.toThrow(
                     expect.objectContaining({ errcode: "M_INVALID_PARAM" }),
                 );
                 expect(httpLookups.length).toEqual(0);
             });
         });
 
-        describe.each([["delegateDelayedLeave" as const], ["_unstable_delegateDelayedLeave" as const]])(
-            "%s",
-            (method) => {
-                const body = {
-                    url: "wss://livekit.example.com",
-                    room_id: "!room:example.com",
-                    slot_id: "m.call#ROOM",
-                    member_id: "xyzABCDEF10123",
-                    delay_id: "1234567890",
-                } satisfies LivekitDelegateDelayedLeaveRequest;
+        describe("delegateDelayedLeave", () => {
+            const body = {
+                url: "wss://livekit.example.com",
+                room_id: "!room:example.com",
+                slot_id: "m.call#ROOM",
+                member_id: "xyzABCDEF10123",
+                delay_id: "1234567890",
+            } satisfies LivekitDelegateDelayedLeaveRequest;
 
-                it.each([
-                    [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
-                    [{}, "/_matrix/client/unstable/io.element.msc4195"],
-                ])("makes a well-formed request when /versions advertises %j", async (features, prefix) => {
-                    unstableFeatures = features;
-                    httpLookups = [
-                        {
-                            method: "POST",
-                            path: "/rtc/livekit/delegate_delayed_leave",
-                            prefix,
-                            expectBody: body,
-                            data: {},
-                        },
-                    ];
-                    expect(await client[method](body)).toEqual({});
-                    expect(httpLookups.length).toEqual(0);
-                });
+            it.each([
+                [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
+                [{}, "/_matrix/client/unstable/io.element.msc4195"],
+            ])("makes a well-formed request when /versions advertises %j", async (features, prefix) => {
+                unstableFeatures = features;
+                httpLookups = [
+                    {
+                        method: "POST",
+                        path: "/rtc/livekit/delegate_delayed_leave",
+                        prefix,
+                        expectBody: body,
+                        data: {},
+                    },
+                ];
+                expect(await client.delegateDelayedLeave(body)).toEqual({});
+                expect(httpLookups.length).toEqual(0);
+            });
 
-                it.each([
-                    [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
-                    [{}, "/_matrix/client/unstable/io.element.msc4195"],
-                ])("propagates errors from the homeserver", async (features, prefix) => {
-                    unstableFeatures = features;
-                    httpLookups = [
-                        {
-                            method: "POST",
-                            path: "/rtc/livekit/delegate_delayed_leave",
-                            prefix,
-                            error: { httpStatus: 404, errcode: "M_NOT_FOUND" },
-                        },
-                    ];
-                    await expect(client[method](body)).rejects.toThrow(
-                        expect.objectContaining({ errcode: "M_NOT_FOUND" }),
-                    );
-                    expect(httpLookups.length).toEqual(0);
-                });
-            },
-        );
+            it.each([
+                [{ "org.matrix.msc4195.stable": true }, "/_matrix/client/v1"],
+                [{}, "/_matrix/client/unstable/io.element.msc4195"],
+            ])("propagates errors from the homeserver", async (features, prefix) => {
+                unstableFeatures = features;
+                httpLookups = [
+                    {
+                        method: "POST",
+                        path: "/rtc/livekit/delegate_delayed_leave",
+                        prefix,
+                        error: { httpStatus: 404, errcode: "M_NOT_FOUND" },
+                    },
+                ];
+                await expect(client.delegateDelayedLeave(body)).rejects.toThrow(
+                    expect.objectContaining({ errcode: "M_NOT_FOUND" }),
+                );
+                expect(httpLookups.length).toEqual(0);
+            });
+        });
     });
 
     describe("Well-known", () => {

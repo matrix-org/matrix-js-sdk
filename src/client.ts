@@ -141,7 +141,6 @@ import {
     type AccountDataEvents,
     EventType,
     LOCAL_NOTIFICATION_SETTINGS_PREFIX,
-    MSC3912_RELATION_BASED_REDACTIONS_PROP,
     MsgType,
     PUSHER_ENABLED,
     RelationType,
@@ -190,7 +189,6 @@ import {
     type RuleId,
 } from "./@types/PushRules.ts";
 import { type IThreepid } from "./@types/threepids.ts";
-import { type CryptoStore } from "./crypto/store/base.ts";
 import {
     GroupCall,
     type GroupCallIntent,
@@ -236,6 +234,8 @@ import {
     type CryptoCallbacks,
     CryptoEvent,
     type CryptoEventHandlerMap,
+    type X509SignFn,
+    type X509ValidityFn,
 } from "./crypto-api/index.ts";
 import {
     type SecretStorageKeyDescription,
@@ -302,20 +302,6 @@ export interface ICreateClientOpts {
      * will create a default store if needed.
      */
     store?: Store;
-
-    /**
-     * A store to be used for end-to-end crypto session data.
-     * The `createClient` helper will create a default store if needed. Calls the factory supplied to
-     * {@link setCryptoStoreFactory} if unspecified; or if no factory has been
-     * specified, uses a default implementation (indexeddb in the browser,
-     * in-memory otherwise).
-     *
-     * This is only used for the legacy crypto implementation,
-     * but if you use the rust crypto implementation ({@link MatrixClient#initRustCrypto}) and the device
-     * previously used legacy crypto (so must be migrated), then this must still be provided, so that the
-     * data can be migrated from the legacy store.
-     */
-    cryptoStore?: CryptoStore;
 
     /**
      * The scheduler to use. If not
@@ -406,18 +392,6 @@ export interface ICreateClientOpts {
      * `?user_id=`.
      */
     queryParams?: QueryDict;
-
-    /**
-     * Encryption key used for encrypting sensitive data (such as e2ee keys) in {@link ICreateClientOpts#cryptoStore}.
-     *
-     * This must be set to the same value every time the client is initialised for the same device.
-     *
-     * This is only used for the legacy crypto implementation,
-     * but if you use the rust crypto implementation ({@link MatrixClient#initRustCrypto}) and the device
-     * previously used legacy crypto (so must be migrated), then this must still be provided, so that the
-     * data can be migrated from the legacy store.
-     */
-    pickleKey?: string;
 
     /**
      * Verification methods we should offer to the other side when performing an interactive verification.
@@ -743,6 +717,10 @@ export interface IRequestMsisdnTokenResponse extends IRequestTokenResponse {
 export interface IUploadKeysRequest {
     "device_keys"?: Required<IDeviceKeys>;
     "one_time_keys"?: Record<string, IOneTimeKey>;
+    "fallback_keys"?: Record<string, IOneTimeKey>;
+    /**
+     * @deprecated Only accepted by servers which implemented MSC2732 before it was stable; use `fallback_keys`.
+     */
     "org.matrix.msc2732.fallback_keys"?: Record<string, IOneTimeKey>;
 }
 
@@ -1260,25 +1238,13 @@ const SSO_ACTION_PARAM = new UnstableValue("action", "org.matrix.msc3824.action"
  * as it specifies 'sensible' defaults for these modules.
  */
 export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHandlerMap> {
-    /** @deprecated Unused constant */
-    public static readonly RESTORE_BACKUP_ERROR_BAD_KEY = "RESTORE_BACKUP_ERROR_BAD_KEY";
-
     private readonly logger: Logger;
 
     public reEmitter = new TypedReEmitter<EmittedEvents, ClientEventHandlerMap>(this);
-    public olmVersion: [number, number, number] | null = null; // populated after initLegacyCrypto
     public usingExternalCrypto = false;
     private _store!: Store;
     public deviceId: string | null;
     public credentials: { userId: string | null };
-
-    /**
-     * Encryption key used for encrypting sensitive data (such as e2ee keys) in storage.
-     *
-     * As supplied in the constructor via {@link IMatrixClientCreateOpts#pickleKey}.
-     * Used for migration from the legacy crypto to the rust crypto
-     */
-    private readonly legacyPickleKey?: string;
 
     public scheduler?: MatrixScheduler;
     public clientRunning = false;
@@ -1331,11 +1297,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     protected notifTimelineSet: EventTimelineSet | null = null;
     protected readonly stickyEventSendQueue = new StickyEventSendQueue();
 
-    /**
-     * Legacy crypto store used for migration from the legacy crypto to the rust crypto
-     * @private
-     */
-    private readonly legacyCryptoStore?: CryptoStore;
     protected verificationMethods?: string[];
     protected fallbackICEServerAllowed = false;
     protected syncApi?: SlidingSyncSdk | SyncApi;
@@ -1440,10 +1401,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             logger: this.logger,
         });
 
-        if (opts.pickleKey) {
-            this.legacyPickleKey = opts.pickleKey;
-        }
-
         this.useLivekitForGroupCalls = Boolean(opts.useLivekitForGroupCalls);
 
         this.scheduler = opts.scheduler;
@@ -1487,7 +1444,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
         this.timelineSupport = Boolean(opts.timelineSupport);
 
-        this.legacyCryptoStore = opts.cryptoStore;
         this.verificationMethods = opts.verificationMethods;
         this.cryptoCallbacks = opts.cryptoCallbacks || {};
         this.enableEncryptedStateEvents = opts.enableEncryptedStateEvents ?? false;
@@ -1688,9 +1644,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         const promises: Promise<void>[] = [];
 
         promises.push(this.store.deleteAllData());
-        if (this.legacyCryptoStore) {
-            promises.push(this.legacyCryptoStore.deleteAllData());
-        }
 
         // delete the stores used by the rust matrix-sdk-crypto, in case they were used
         const deleteRustSdkStore = async (): Promise<void> => {
@@ -2083,12 +2036,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             storageKey?: Uint8Array;
             storagePassword?: string;
             caCertsPem?: string;
-            x509Signer?: (item: Uint8Array) => Promise<{
-                signature_bytes: Uint8Array;
-                certificate_chain: string;
-                signature_scheme: "RsaPssSha512";
-            }>;
-            x509Validity?: () => number;
+            x509Signer?: X509SignFn;
+            x509Validity?: X509ValidityFn;
         } = {},
     ): Promise<void> {
         if (this.cryptoBackend) {
@@ -2126,12 +2075,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             storePrefix: args.useIndexedDB === false ? null : (args.cryptoDatabasePrefix ?? RUST_SDK_STORE_PREFIX),
             storeKey: args.storageKey,
             storePassphrase: args.storagePassword,
-
-            legacyCryptoStore: this.legacyCryptoStore,
-            legacyPickleKey: this.legacyPickleKey ?? "DEFAULT_KEY",
-            legacyMigrationProgressListener: (progress: number, total: number): void => {
-                this.emit(CryptoEvent.LegacyCryptoStoreMigrationProgress, progress, total);
-            },
 
             enableEncryptedStateEvents: this.enableEncryptedStateEvents,
 
@@ -3404,8 +3347,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
      * @param opts - Redact options
      * @returns Promise which resolves: TODO
      * @returns Rejects: with an error response.
-     * @throws Error if called with `with_rel_types` (MSC3912) but the server does not support it.
-     *         Callers should check whether the server supports MSC3912 via `MatrixClient.canSupport`.
      * @throws May throw a `MatrixSafetyError` if content is deemed unsafe.
      * @see MatrixSafetyError
      */
@@ -3437,22 +3378,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
         const reason = opts?.reason;
         const content: IContent = { reason };
-
-        if (opts?.with_rel_types !== undefined) {
-            if (this.canSupport.get(Feature.RelationBasedRedactions) === ServerSupport.Unsupported) {
-                throw new Error(
-                    "Server does not support relation based redactions " +
-                        `roomId ${roomId} eventId ${eventId} txnId: ${txnId as string} threadId ${threadId}`,
-                );
-            }
-
-            const withRelTypesPropName =
-                this.canSupport.get(Feature.RelationBasedRedactions) === ServerSupport.Stable
-                    ? MSC3912_RELATION_BASED_REDACTIONS_PROP.stable!
-                    : MSC3912_RELATION_BASED_REDACTIONS_PROP.unstable!;
-
-            content[withRelTypesPropName] = opts.with_rel_types;
-        }
 
         return this.sendCompleteEvent({
             roomId,
@@ -6648,21 +6573,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     }
 
     /**
-     * Requests a token to authenticate against a LiveKit SFU with (MSC4195).
-     *
-     * @param body - The details of the `m.rtc.member` event to obtain a token for, and the SFU to obtain it from.
-     * @returns The JWT to authenticate with when connecting to the SFU.
-     * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_FORBIDDEN error if we (or, when
-     * federating, our homeserver) are not joined to the room, or a M_INVALID_PARAM error if `url` is not one
-     * of the answering server's SFUs.
-     * @deprecated Use {@link getLivekitToken} instead.
-     * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
-     */
-    public async _unstable_getLivekitToken(body: LivekitGetTokenRequest): Promise<LivekitGetTokenResponse> {
-        return this.getLivekitToken(body);
-    }
-
-    /**
      * Hands over the management of a delayed MatrixRTC leave event to the homeserver (MSC4195).
      *
      * The homeserver restarts the delayed event for as long as it observes our connection to the SFU, and
@@ -6690,20 +6600,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             body,
             { prefix },
         );
-    }
-
-    /**
-     * Hands over the management of a delayed MatrixRTC leave event to the homeserver (MSC4195).
-     *
-     * @param body - The details of the `m.rtc.member` event and the delayed leave event to delegate, and the SFU
-     * we are connected to.
-     * @throws A M_NOT_FOUND error if not supported by the homeserver, a M_BAD_JSON error if the delayed
-     * event's timeout is below one hour, or a M_INVALID_PARAM error if `url` is not one of the homeserver's SFUs.
-     * @deprecated Use {@link delegateDelayedLeave} instead.
-     * @experimental Part of [MSC4195](https://github.com/matrix-org/matrix-spec-proposals/pull/4195).
-     */
-    public async _unstable_delegateDelayedLeave(body: LivekitDelegateDelayedLeaveRequest): Promise<EmptyObject> {
-        return this.delegateDelayedLeave(body);
     }
 
     /**

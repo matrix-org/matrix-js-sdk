@@ -143,7 +143,6 @@ export function makeMockRoom(
         getLiveTimeline: vi.fn().mockReturnValue({
             getState: vi.fn().mockReturnValue(roomState),
         }),
-        getVersion: vi.fn().mockReturnValue("default"),
         _unstable_getStickyEvents: vi
             .fn()
             .mockImplementation(() =>

@@ -29,7 +29,7 @@ import { emitPromise, EventCounter } from "../../test-utils/test-utils";
 
 describe("Device dehydration", () => {
     it("should rehydrate and dehydrate a device", async () => {
-        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
 
         const matrixClient = createClient({
             baseUrl: "http://test.server",
@@ -91,11 +91,14 @@ describe("Device dehydration", () => {
         );
         await crypto.startDehydration();
 
+        await expect(crypto.isDehydrationKeyCached()).resolves.toEqual(true);
         expect(dehydrationCount).toEqual(1);
         expect(creationEventCounter.counter).toEqual(1);
         expect(dehydrationKeyCachedEventCounter.counter).toEqual(1);
+        const nextScheduledDehydration = crypto.getNextScheduledDehydration();
+        expect(nextScheduledDehydration!.getTime()).toBeGreaterThan(Date.now());
 
-        // a week later, we should have created another dehydrated device
+        // a week later, we should have created another dehydrated device and scheduled the next dehydration
         const dehydrationPromise = new Promise<void>((resolve, reject) => {
             resolveDehydrationPromise = resolve;
         });
@@ -105,6 +108,8 @@ describe("Device dehydration", () => {
         expect(dehydrationKeyCachedEventCounter.counter).toEqual(1);
         expect(dehydrationCount).toEqual(2);
         expect(creationEventCounter.counter).toEqual(2);
+        expect(crypto.getNextScheduledDehydration()!.getTime()).toBeGreaterThan(nextScheduledDehydration!.getTime());
+        expect(crypto.getNextScheduledDehydration()!.getTime()).toBeGreaterThan(Date.now());
 
         // restart dehydration -- rehydrate the device that we created above,
         // and create a new dehydrated device.  We also set `createNewKey`, so

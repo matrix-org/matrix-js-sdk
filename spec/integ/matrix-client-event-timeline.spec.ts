@@ -33,7 +33,7 @@ import {
 import { logger } from "../../src/logger";
 import { encodeParams, encodeUri, type QueryDict, replaceParam } from "../../src/utils";
 import { TestClient } from "../TestClient";
-import { FeatureSupport, Thread, ThreadEvent } from "../../src/models/thread";
+import { FeatureSupport, Thread, THREAD_RELATION_TYPE, ThreadEvent } from "../../src/models/thread";
 import { emitPromise } from "../test-utils/test-utils";
 import { Feature, ServerSupport } from "../../src/feature";
 import { KnownMembership } from "../../src/@types/membership";
@@ -144,56 +144,86 @@ const EVENTS = [
     }),
 ];
 
-const THREAD_ROOT = utils.mkEvent({
-    room: roomId,
-    user: userId,
-    type: "m.room.message",
-    content: {
-        body: "thread root",
-        msgtype: "m.text",
-    },
-    unsigned: {
-        "m.relations": {
-            "io.element.thread": {
-                //"latest_event": undefined,
-                count: 1,
-                current_user_participated: true,
+/**
+ * Creates test data for a thread: a root event, and a reply which is its latest event.
+ *
+ * @param replyBody - the body of the reply
+ * @param replyThreadId - the thread the reply relates to, defaulting to the created root
+ * @returns the root and the reply
+ */
+function mkThread(replyBody: string, replyThreadId?: string): [root: Partial<IEvent>, reply: Partial<IEvent>] {
+    const root = utils.mkEvent({
+        room: roomId,
+        user: userId,
+        type: "m.room.message",
+        content: {
+            body: "thread root",
+            msgtype: "m.text",
+        },
+        unsigned: {
+            "m.relations": {
+                "m.thread": {
+                    count: 1,
+                    current_user_participated: true,
+                },
             },
         },
-    },
-    event: false,
-});
+        event: false,
+    });
 
-const THREAD_REPLY = utils.mkEvent({
-    room: roomId,
-    user: userId,
-    type: "m.room.message",
-    content: {
-        "body": "thread reply",
-        "msgtype": "m.text",
-        "m.relates_to": {
-            // We can't use the const here because we change server support mode for test
-            rel_type: "io.element.thread",
-            event_id: THREAD_ROOT.event_id,
+    const reply = utils.mkEvent({
+        room: roomId,
+        user: userId,
+        type: "m.room.message",
+        content: {
+            "body": replyBody,
+            "msgtype": "m.text",
+            "m.relates_to": {
+                // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
+                rel_type: "m.thread",
+                event_id: replyThreadId ?? root.event_id,
+            },
         },
-    },
-    event: false,
-});
+        event: false,
+    });
 
-// @ts-ignore we know this is a defined path for THREAD ROOT
-THREAD_ROOT.unsigned["m.relations"]["io.element.thread"].latest_event = THREAD_REPLY;
+    // @ts-ignore we know this is a defined path for the root
+    root.unsigned["m.relations"]["m.thread"].latest_event = reply;
+
+    return [root, reply];
+}
+
+const [THREAD_ROOT, THREAD_REPLY] = mkThread("thread reply");
 
 const SYNC_THREAD_ROOT = withoutRoomId(THREAD_ROOT);
 const SYNC_THREAD_REPLY = withoutRoomId(THREAD_REPLY);
 SYNC_THREAD_ROOT.unsigned = {
     "m.relations": {
-        "io.element.thread": {
+        "m.thread": {
             latest_event: SYNC_THREAD_REPLY,
             count: 1,
             current_user_participated: true,
         },
     },
 };
+
+/**
+ * Points the thread fixtures at the thread relation type in use, which is the unstable one with a server which
+ * supports only that, and the stable one otherwise. Call it after changing the server support.
+ */
+function useThreadRelationTypeInFixtures(): void {
+    const relType = THREAD_RELATION_TYPE.name;
+    for (const root of [THREAD_ROOT, SYNC_THREAD_ROOT]) {
+        const relations: Record<string, unknown> = root.unsigned!["m.relations"]!;
+        const aggregation = relations[THREAD_RELATION_TYPE.stable!] ?? relations[THREAD_RELATION_TYPE.unstable!];
+        delete relations[THREAD_RELATION_TYPE.stable!];
+        delete relations[THREAD_RELATION_TYPE.unstable!];
+        relations[relType] = aggregation;
+    }
+    for (const reply of [THREAD_REPLY, SYNC_THREAD_REPLY]) {
+        reply.content!["m.relates_to"]!.rel_type = relType;
+    }
+}
 
 type HttpBackend = TestClient["httpBackend"];
 type ExpectedHttpRequest = ReturnType<HttpBackend["when"]>;
@@ -362,6 +392,7 @@ describe("MatrixClient event timelines", function () {
         Thread.setServerSideSupport(FeatureSupport.None);
         Thread.setServerSideListSupport(FeatureSupport.None);
         Thread.setServerSideFwdPaginationSupport(FeatureSupport.None);
+        useThreadRelationTypeInFixtures();
     });
 
     async function flushHttp<T>(promise: Promise<T>): Promise<T> {
@@ -604,6 +635,7 @@ describe("MatrixClient event timelines", function () {
             // @ts-ignore
             client.clientOpts.threadSupport = true;
             Thread.setServerSideSupport(FeatureSupport.Experimental);
+            useThreadRelationTypeInFixtures();
             client.stopClient(); // we don't need the client to be syncing at this time
             const room = client.getRoom(roomId)!;
 
@@ -642,6 +674,7 @@ describe("MatrixClient event timelines", function () {
             // @ts-ignore
             client.clientOpts.threadSupport = true;
             Thread.setServerSideSupport(FeatureSupport.Experimental);
+            useThreadRelationTypeInFixtures();
             client.stopClient(); // we don't need the client to be syncing at this time
             const room = client.getRoom(roomId)!;
             const threadRoot = new MatrixEvent(THREAD_ROOT);
@@ -675,6 +708,7 @@ describe("MatrixClient event timelines", function () {
             // @ts-ignore
             client.clientOpts.threadSupport = true;
             Thread.setServerSideSupport(FeatureSupport.Experimental);
+            useThreadRelationTypeInFixtures();
             client.stopClient(); // we don't need the client to be syncing at this time
             const room = client.getRoom(roomId)!;
             const threadRoot = new MatrixEvent(THREAD_ROOT);
@@ -704,6 +738,7 @@ describe("MatrixClient event timelines", function () {
             // @ts-ignore
             client.clientOpts.threadSupport = true;
             Thread.setServerSideSupport(FeatureSupport.Experimental);
+            useThreadRelationTypeInFixtures();
             client.stopClient(); // we don't need the client to be syncing at this time
             const room = client.getRoom(roomId)!;
             const timelineSet = room.getTimelineSets()[0];
@@ -1119,8 +1154,8 @@ describe("MatrixClient event timelines", function () {
                 "body": "thread reply 2",
                 "msgtype": "m.text",
                 "m.relates_to": {
-                    // We can't use the const here because we change server support mode for test
-                    rel_type: "io.element.thread",
+                    // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
+                    rel_type: "m.thread",
                     event_id: THREAD_ROOT.event_id,
                 },
             },
@@ -1137,8 +1172,8 @@ describe("MatrixClient event timelines", function () {
                 "body": "thread reply 3",
                 "msgtype": "m.text",
                 "m.relates_to": {
-                    // We can't use the const here because we change server support mode for test
-                    rel_type: "io.element.thread",
+                    // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
+                    rel_type: "m.thread",
                     event_id: THREAD_ROOT.event_id,
                 },
             },
@@ -1153,8 +1188,8 @@ describe("MatrixClient event timelines", function () {
                 ...THREAD_ROOT.unsigned,
                 "m.relations": {
                     ...THREAD_ROOT.unsigned!["m.relations"],
-                    "io.element.thread": {
-                        ...THREAD_ROOT.unsigned!["m.relations"]!["io.element.thread"],
+                    "m.thread": {
+                        ...THREAD_ROOT.unsigned!["m.relations"]!["m.thread"],
                         count: 3,
                         latest_event: THREAD_REPLY3.event,
                     },
@@ -1207,8 +1242,8 @@ describe("MatrixClient event timelines", function () {
                 "body": "thread reply 2",
                 "msgtype": "m.text",
                 "m.relates_to": {
-                    // We can't use the const here because we change server support mode for test
-                    rel_type: "io.element.thread",
+                    // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
+                    rel_type: "m.thread",
                     event_id: THREAD_ROOT.event_id,
                 },
             },
@@ -1239,8 +1274,8 @@ describe("MatrixClient event timelines", function () {
                 "body": "thread reply 3",
                 "msgtype": "m.text",
                 "m.relates_to": {
-                    // We can't use the const here because we change server support mode for test
-                    rel_type: "io.element.thread",
+                    // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
+                    rel_type: "m.thread",
                     event_id: THREAD_ROOT.event_id,
                 },
             },
@@ -1255,8 +1290,8 @@ describe("MatrixClient event timelines", function () {
                 ...THREAD_ROOT.unsigned,
                 "m.relations": {
                     ...THREAD_ROOT.unsigned!["m.relations"],
-                    "io.element.thread": {
-                        ...THREAD_ROOT.unsigned!["m.relations"]!["io.element.thread"],
+                    "m.thread": {
+                        ...THREAD_ROOT.unsigned!["m.relations"]!["m.thread"],
                         count: 3,
                         latest_event: THREAD_REPLY3.event,
                     },
@@ -1477,44 +1512,7 @@ describe("MatrixClient event timelines", function () {
 
             it("should handle new thread replies by reordering the thread list", async () => {
                 // Test data for a second thread
-                const THREAD2_ROOT = utils.mkEvent({
-                    room: roomId,
-                    user: userId,
-                    type: "m.room.message",
-                    content: {
-                        body: "thread root",
-                        msgtype: "m.text",
-                    },
-                    unsigned: {
-                        "m.relations": {
-                            "io.element.thread": {
-                                //"latest_event": undefined,
-                                count: 1,
-                                current_user_participated: true,
-                            },
-                        },
-                    },
-                    event: false,
-                });
-
-                const THREAD2_REPLY = utils.mkEvent({
-                    room: roomId,
-                    user: userId,
-                    type: "m.room.message",
-                    content: {
-                        "body": "thread2 reply",
-                        "msgtype": "m.text",
-                        "m.relates_to": {
-                            // We can't use the const here because we change server support mode for test
-                            rel_type: "io.element.thread",
-                            event_id: THREAD_ROOT.event_id,
-                        },
-                    },
-                    event: false,
-                });
-
-                // @ts-ignore we know this is a defined path for THREAD ROOT
-                THREAD2_ROOT.unsigned["m.relations"]["io.element.thread"].latest_event = THREAD2_REPLY;
+                const [THREAD2_ROOT, THREAD2_REPLY] = mkThread("thread2 reply", THREAD_ROOT.event_id);
 
                 // Test data for a second reply to the first thread
                 const THREAD_REPLY2 = utils.mkEvent({
@@ -1525,8 +1523,8 @@ describe("MatrixClient event timelines", function () {
                         "body": "thread reply2",
                         "msgtype": "m.text",
                         "m.relates_to": {
-                            // We can't use the const here because we change server support mode for test
-                            rel_type: "io.element.thread",
+                            // Not THREAD_RELATION_TYPE.name, as the server support mode changes between tests
+                            rel_type: "m.thread",
                             event_id: THREAD_ROOT.event_id,
                         },
                     },
@@ -1542,8 +1540,8 @@ describe("MatrixClient event timelines", function () {
                         ...THREAD_ROOT.unsigned,
                         "m.relations": {
                             ...THREAD_ROOT.unsigned!["m.relations"],
-                            "io.element.thread": {
-                                ...THREAD_ROOT.unsigned!["m.relations"]!["io.element.thread"],
+                            "m.thread": {
+                                ...THREAD_ROOT.unsigned!["m.relations"]!["m.thread"],
                                 count: 2,
                                 latest_event: THREAD_REPLY2.event,
                             },
@@ -1604,44 +1602,7 @@ describe("MatrixClient event timelines", function () {
 
             it("should not reorder the thread list on other thread updates", async () => {
                 // Test data for a second thread
-                const THREAD2_ROOT = utils.mkEvent({
-                    room: roomId,
-                    user: userId,
-                    type: "m.room.message",
-                    content: {
-                        body: "thread root",
-                        msgtype: "m.text",
-                    },
-                    unsigned: {
-                        "m.relations": {
-                            "io.element.thread": {
-                                //"latest_event": undefined,
-                                count: 1,
-                                current_user_participated: true,
-                            },
-                        },
-                    },
-                    event: false,
-                });
-
-                const THREAD2_REPLY = utils.mkEvent({
-                    room: roomId,
-                    user: userId,
-                    type: "m.room.message",
-                    content: {
-                        "body": "thread2 reply",
-                        "msgtype": "m.text",
-                        "m.relates_to": {
-                            // We can't use the const here because we change server support mode for test
-                            rel_type: "io.element.thread",
-                            event_id: THREAD_ROOT.event_id,
-                        },
-                    },
-                    event: false,
-                });
-
-                // @ts-ignore we know this is a defined path for THREAD ROOT
-                THREAD2_ROOT.unsigned["m.relations"]["io.element.thread"].latest_event = THREAD2_REPLY;
+                const [THREAD2_ROOT, THREAD2_REPLY] = mkThread("thread2 reply", THREAD_ROOT.event_id);
 
                 const THREAD_REPLY_REACTION = utils.mkEvent({
                     room: roomId,
@@ -1665,8 +1626,8 @@ describe("MatrixClient event timelines", function () {
                         ...THREAD_ROOT.unsigned,
                         "m.relations": {
                             ...THREAD_ROOT.unsigned!["m.relations"],
-                            "io.element.thread": {
-                                ...THREAD_ROOT.unsigned!["m.relations"]!["io.element.thread"],
+                            "m.thread": {
+                                ...THREAD_ROOT.unsigned!["m.relations"]!["m.thread"],
                                 count: 1,
                                 latest_event: THREAD_REPLY,
                             },
@@ -1734,6 +1695,7 @@ describe("MatrixClient event timelines", function () {
                 client.clientOpts.threadSupport = true;
                 Thread.setServerSideSupport(FeatureSupport.Experimental);
                 Thread.setServerSideListSupport(FeatureSupport.None);
+                useThreadRelationTypeInFixtures();
             });
 
             async function testPagination(timelineSet: EventTimelineSet, direction: Direction) {
@@ -1800,6 +1762,7 @@ describe("MatrixClient event timelines", function () {
             client.clientOpts.threadSupport = true;
             Thread.setServerSideSupport(FeatureSupport.Experimental);
             Thread.setServerSideListSupport(FeatureSupport.Stable);
+            useThreadRelationTypeInFixtures();
             // @ts-ignore
             client.clientOpts.lazyLoadMembers = true;
 
@@ -1828,6 +1791,7 @@ describe("MatrixClient event timelines", function () {
             client.clientOpts.threadSupport = true;
             Thread.setServerSideSupport(FeatureSupport.Experimental);
             Thread.setServerSideListSupport(FeatureSupport.Stable);
+            useThreadRelationTypeInFixtures();
 
             const room = client.getRoom(roomId);
             const timelineSets = await room?.createThreadsTimelineSets();
@@ -2091,6 +2055,7 @@ describe("MatrixClient event timelines", function () {
             Thread.setServerSideSupport(FeatureSupport.Experimental);
             Thread.setServerSideListSupport(FeatureSupport.Experimental);
             Thread.setServerSideFwdPaginationSupport(FeatureSupport.Experimental);
+            useThreadRelationTypeInFixtures();
 
             return doTest();
         });
@@ -2101,6 +2066,7 @@ describe("MatrixClient event timelines", function () {
             Thread.setServerSideSupport(FeatureSupport.Experimental);
             Thread.setServerSideListSupport(FeatureSupport.None);
             Thread.setServerSideFwdPaginationSupport(FeatureSupport.None);
+            useThreadRelationTypeInFixtures();
 
             return doTest();
         });

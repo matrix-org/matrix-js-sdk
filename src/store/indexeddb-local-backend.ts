@@ -26,7 +26,7 @@ import type {
     IStoredClientOpts,
 } from "../matrix.ts";
 import { type ISavedSync } from "./index.ts";
-import { type IIndexedDBBackend, type UserTuple } from "./indexeddb-backend.ts";
+import { type IIndexedDBBackend, type StoredPendingEvents, type UserTuple } from "./indexeddb-backend.ts";
 import { type IndexedToDeviceBatch, type ToDeviceBatchWithTxnId } from "../models/ToDeviceMessage.ts";
 
 type DbMigration = (db: IDBDatabase) => void;
@@ -56,6 +56,10 @@ const DB_MIGRATIONS: DbMigration[] = [
     },
     (db): void => {
         db.createObjectStore("user_profile", { keyPath: ["userId"] });
+    },
+    (db): void => {
+        // Make pending events store, clobber based on room ID.
+        db.createObjectStore("pending_events", { keyPath: ["roomId"] });
     },
     // Expand as needed.
 ];
@@ -101,8 +105,11 @@ function txnAsPromise(txn: IDBTransaction): Promise<Event> {
         txn.oncomplete = function (event): void {
             resolve(event);
         };
-        txn.onerror = function (): void {
-            reject(txn.error);
+        txn.onerror = function (event): void {
+            reject(txn.error ?? (event.target as IDBRequest | null)?.error);
+        };
+        txn.onabort = function (): void {
+            reject(txn.error ?? new DOMException("Transaction aborted", "AbortError"));
         };
     });
 }
@@ -671,6 +678,29 @@ export class LocalIndexedDBStoreBackend implements IIndexedDBBackend {
         for (const userId of userIds) {
             store.delete([userId]);
         }
+        await txnAsPromise(txn);
+    }
+
+    public async getPendingEvents(roomId: string): Promise<StoredPendingEvents | undefined> {
+        const txn = this.db!.transaction(["pending_events"], "readonly");
+        const store = txn.objectStore("pending_events");
+        const record: { roomId: string; events: StoredPendingEvents } | undefined = await reqAsCursorPromise(
+            store.get([roomId]),
+        );
+        return record?.events;
+    }
+
+    public async setPendingEvents(roomId: string, events: StoredPendingEvents): Promise<void> {
+        const txn = this.db!.transaction(["pending_events"], "readwrite");
+        const store = txn.objectStore("pending_events");
+        store.put({ roomId, events }); // put == UPSERT
+        await txnAsPromise(txn);
+    }
+
+    public async removePendingEvents(roomId: string): Promise<void> {
+        const txn = this.db!.transaction(["pending_events"], "readwrite");
+        const store = txn.objectStore("pending_events");
+        store.delete([roomId]);
         await txnAsPromise(txn);
     }
 

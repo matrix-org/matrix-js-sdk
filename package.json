@@ -1,6 +1,6 @@
 {
     "name": "matrix-js-sdk",
-    "version": "45.2.0",
+    "version": "45.4.0",
     "description": "Matrix Client-Server SDK for Javascript",
     "engines": {
         "node": ">=22.0.0"
@@ -8,7 +8,7 @@
     "devEngines": {
         "packageManager": {
             "name": "pnpm",
-            "version": "12.26.0",
+            "version": "12.30.1",
             "onFail": "download"
         }
     },
@@ -57,7 +57,7 @@
     ],
     "dependencies": {
         "@babel/runtime": "^8.0.7",
-        "@matrix-org/matrix-sdk-crypto-wasm": "19.1.0",
+        "@matrix-org/matrix-sdk-crypto-wasm": "19.3.1",
         "another-json": "^0.2.0",
         "bs58": "^6.0.0",
         "content-type": "^3.1.1",
