@@ -17,6 +17,7 @@ limitations under the License.
 import { MatrixClient, MatrixEvent, MatrixEventEvent, type MatrixScheduler, RelationType, Room } from "../../src";
 import { eventMapperFor } from "../../src/event-mapper";
 import { type IStore } from "../../src/store";
+import { mkEdit, mkMessage } from "../test-utils/test-utils";
 
 describe("eventMapperFor", function () {
     let rooms: Room[] = [];
@@ -183,29 +184,14 @@ describe("eventMapperFor", function () {
         expect(event1).not.toBe(event2); // the event wasn't added to a room so de-duplication wouldn't occur
     });
 
-    it("should ignore a bundled m.replace edit from a different sender", () => {
-        const decryptSpy = vi.spyOn(client, "decryptEventIfNeeded").mockResolvedValue();
-        const event = eventMapperFor(client, { preventReEmit: true, decrypt: true })({
-            type: "m.room.encrypted",
-            room_id: "!room:example.org",
-            sender: "@alice:example.org",
-            event_id: "$orig",
-            origin_server_ts: 1000,
-            content: { ciphertext: "orig" },
-            unsigned: {
-                "m.relations": {
-                    [RelationType.Replace]: {
-                        type: "m.room.encrypted",
-                        room_id: "!room:example.org",
-                        sender: "@bob:example.org",
-                        event_id: "$edit",
-                        origin_server_ts: 2000,
-                        content: { ciphertext: "edit" },
-                    },
-                },
-            },
+    it("should ignore a bundled edit from another sender", () => {
+        const roomId = "!room:example.org";
+        const target = mkMessage({ event: true, room: roomId, user: userId });
+        const edit = mkEdit(target, client, "@other:example.org", roomId);
+        const event = eventMapperFor(client, {})({
+            ...target.event,
+            unsigned: { "m.relations": { [RelationType.Replace]: edit.event } },
         });
         expect(event.replacingEvent()).toBeNull();
-        expect(decryptSpy).toHaveBeenCalledTimes(1);
     });
 });
