@@ -30,7 +30,8 @@ import {
 } from "./keybackup.ts";
 import { type ISignatures } from "../@types/signed.ts";
 import { type MatrixEvent } from "../models/event.ts";
-import type { SecretsBundleJson } from "../@types/matrix-sdk-crypto-wasm.d.ts";
+import type { SecretsBundleJson } from "../@types/secrets-bundle.ts";
+import type { X509SignerResult } from "@matrix-org/matrix-sdk-crypto-wasm";
 
 /**
  * `matrix-js-sdk/lib/crypto-api`: End-to-end encryption support.
@@ -303,6 +304,24 @@ export interface CryptoApi {
     setDeviceVerified(userId: string, deviceId: string, verified?: boolean): Promise<void>;
 
     /**
+     * Mark the given device as locally blocked, or lift the block.
+     *
+     * Blocked devices do not receive any room keys from this device, so they cannot decrypt messages sent from here
+     * afterwards. The state is local to this device (it is not shared with the user's other devices or the server).
+     *
+     * A device has a single local trust state: blocking a locally verified device replaces its verified state, and
+     * {@link CryptoApi.setDeviceVerified} (with either value) replaces the blocked state. Un-blocking leaves the
+     * device unverified.
+     *
+     * @param userId - owner of the device
+     * @param deviceId - unique identifier for the device.
+     * @param blocked - whether to block the device. Defaults to 'true'.
+     *
+     * @throws an error if the device is unknown, or has not published any encryption keys.
+     */
+    setDeviceBlocked(userId: string, deviceId: string, blocked?: boolean): Promise<void>;
+
+    /**
      * Cross-sign one of our own devices.
      *
      * This will create a signature for the device using our self-signing key, and publish that signature.
@@ -457,11 +476,16 @@ export interface CryptoApi {
 
     /**
      * Reset the encryption of the user by going through the following steps:
-     * - Remove the dehydrated device and stop the periodic creation of dehydrated devices.
-     * - Disable backing up room keys and delete any existing backups.
-     * - Remove the default secret storage key from the account data (ie: the recovery key).
-     * - Reset the cross-signing keys.
-     * - Create a new key backup.
+     *
+     * 1. Reset the cross-signing keys, which may require authentication.
+     * 2. Remove the dehydrated device and stop the periodic creation of dehydrated devices.
+     * 3. Disable backing up room keys and delete any existing backups.
+     * 4. Remove the default secret storage key from the account data (ie: the recovery key).
+     * 5. Create a new key backup.
+     *
+     * No changes are made to the crypto store until the cross-signing reset has been authorised.
+     * If the authentication fails or is abandoned, the existing identity, backup and secret
+     * storage, and dehydrated device are all left in place.
      *
      * Note that the dehydrated device will be removed, but will not be replaced
      * and it will not schedule creating new dehydrated devices.  To do this,
@@ -666,17 +690,6 @@ export interface CryptoApi {
      */
     restoreKeyBackup(opts?: KeyBackupRestoreOpts): Promise<KeyBackupRestoreResult>;
 
-    /**
-     * Restores a key backup using a passphrase.
-     * The decoded key (derived from the passphrase) is stored locally by calling {@link CryptoApi#storeSessionBackupPrivateKey}.
-     *
-     * @param passphrase - The passphrase to use to restore the key backup.
-     * @param opts
-     *
-     * @deprecated Deriving a backup key from a passphrase is not part of the matrix spec. Instead, a random key is generated and stored/shared via 4S.
-     */
-    restoreKeyBackupWithPassphrase(passphrase: string, opts?: KeyBackupRestoreOpts): Promise<KeyBackupRestoreResult>;
-
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     //
     // Dehydrated devices
@@ -713,6 +726,18 @@ export interface CryptoApi {
      *     the `createNewKey` option. However, this is deprecated.
      */
     startDehydration(opts?: StartDehydrationOpts | boolean): Promise<void>;
+
+    /**
+     * @returns The timestamp of the next scheduled dehydration, or `null` if no
+     * dehydration has been scheduled.
+     */
+    getNextScheduledDehydration(): Date | null;
+
+    /**
+     * @returns A promise that resolves to `true` if the dehydration key is
+     * cached locally, `false` otherwise.
+     */
+    isDehydrationKeyCached(): Promise<boolean>;
 
     ///////////////////////////////////////////////////////////////////////////////////////////////////////////////////
     //
@@ -971,6 +996,13 @@ export class DeviceVerificationStatus {
     public readonly localVerified: boolean;
 
     /**
+     * True if the device has been marked as locally blocked via {@link CryptoApi#setDeviceBlocked}.
+     *
+     * No room keys are sent to a blocked device.
+     */
+    public readonly blocked: boolean;
+
+    /**
      * True if the client has been configured to trust cross-signed devices via {@link CryptoApi#setTrustCrossSignedDevices}.
      */
     private readonly trustCrossSignedDevices: boolean;
@@ -987,6 +1019,7 @@ export class DeviceVerificationStatus {
         this.crossSigningVerified = opts.crossSigningVerified ?? false;
         this.tofu = opts.tofu ?? false;
         this.localVerified = opts.localVerified ?? false;
+        this.blocked = opts.blocked ?? false;
         this.trustCrossSignedDevices = opts.trustCrossSignedDevices ?? false;
     }
 
@@ -1381,6 +1414,45 @@ export class DecryptionKeyDoesNotMatchError extends Error {
         this.name = "DecryptionKeyDoesNotMatchError";
     }
 }
+
+/**
+ * The type of the user-provided JavaScript signer function for signing items
+ * via X.509.
+ *
+ * The function is called with two arguments:
+ *
+ *  * a `Uint8Array` containing the raw data to be signed (typically an object
+ *    serialised with canonical JSON).
+ *  * an {@link X509SignFnOptions} instance.
+ */
+export type X509SignFn = (message: Uint8Array, options: X509SignFnOptions) => Promise<X509SignerResult>;
+
+/**
+ * A set of utility functions that are passed into the {@link X509SignFn}.
+ */
+export type X509SignFnOptions = {
+    /**
+     * Parse the given X.509 certificate, and determine if it matches the
+     * given User ID.
+     *
+     * @param userId - The user ID to be matched against the certificate.
+     * @param certificatePem - PEM-formatted X.509 certificate.
+     *
+     * @returns `true` if the certificate matches `userId`. `false` if the certificate cannot be parsed, or if
+     * the certificate is not for the given user.
+     */
+    certMatchesUserId(userId: string, certificatePem: string): boolean;
+};
+
+/**
+ * The type of the user-provided JavaScript validity function that should
+ * return the certificate's validity period in milliseconds since the Unix
+ * epoch.
+ *
+ * The returned value must be a number representing the certificate's "not after"
+ * time, in milliseconds since the Unix epoch.
+ */
+export type X509ValidityFn = () => number;
 
 export * from "./verification.ts";
 export type * from "./keybackup.ts";

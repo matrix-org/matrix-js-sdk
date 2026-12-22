@@ -1,4 +1,4 @@
-import HttpBackend from "matrix-mock-request";
+import HttpBackend from "../test-utils/HttpBackend";
 
 import * as utils from "../test-utils/test-utils";
 import { ClientEvent, MatrixClient } from "../../src/matrix";
@@ -79,7 +79,7 @@ describe("MatrixClient opts", function () {
         let client: MatrixClient;
         beforeEach(function () {
             client = new MatrixClient({
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+                fetchFn: httpBackend.fetchFn,
                 store: undefined,
                 baseUrl: baseUrl,
                 userId: userId,
@@ -134,7 +134,7 @@ describe("MatrixClient opts", function () {
         let client: MatrixClient;
         beforeEach(function () {
             client = new MatrixClient({
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+                fetchFn: httpBackend.fetchFn,
                 store: new MemoryStore(),
                 baseUrl: baseUrl,
                 userId: userId,
@@ -213,7 +213,7 @@ describe("MatrixClient opts", function () {
         beforeEach(function () {
             httpBackend = new HttpBackend();
             client = new MatrixClient({
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+                fetchFn: httpBackend.fetchFn,
                 store: new MemoryStore(),
                 baseUrl: baseUrl,
                 userId: userId,

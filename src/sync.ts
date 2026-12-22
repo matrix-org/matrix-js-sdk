@@ -167,13 +167,13 @@ export enum SetPresence {
 }
 
 interface ISyncParams {
-    "filter"?: string;
-    "timeout": number;
-    "since"?: string;
-    "full_state"?: boolean;
-    "set_presence"?: SetPresence;
-    "_cacheBuster"?: string | number; // not part of the API itself
-    "org.matrix.msc4222.use_state_after"?: boolean; // https://github.com/matrix-org/matrix-spec-proposals/pull/4222
+    filter?: string;
+    timeout: number;
+    since?: string;
+    full_state?: boolean;
+    set_presence?: SetPresence;
+    _cacheBuster?: string | number; // not part of the API itself
+    use_state_after?: boolean; // https://github.com/matrix-org/matrix-spec-proposals/pull/4222
 }
 
 type WrappedRoom<T> = T & {
@@ -211,12 +211,10 @@ export class SyncApi {
     private syncStateData?: ISyncStateData; // additional data (eg. error object for failed sync)
     private catchingUp = false;
     private running = false;
-    private stopped = false;
     private keepAliveTimer?: ReturnType<typeof setTimeout>;
     private connectionReturnedResolvers?: PromiseWithResolvers<boolean>;
     private notifEvents: MatrixEvent[] = []; // accumulator of sync events in the current sync response
     private failedSyncCount = 0; // Number of consecutive failed /sync requests
-    private storeIsInvalid = false; // flag set if the store needs to be cleared before we can start
     private presence?: SetPresence;
 
     /**
@@ -327,6 +325,12 @@ export class SyncApi {
         const filter = new Filter(this.client.credentials.userId);
         filter.setTimelineLimit(1);
         filter.setIncludeLeaveRooms(true);
+        // The rooms the client's own filter leaves out are left out of the left-rooms sync too.
+        const notRooms = this.opts.filter?.getDefinition().room?.not_rooms;
+        if (notRooms?.length) {
+            const definition = filter.getDefinition();
+            filter.setDefinition({ ...definition, room: { ...definition.room, not_rooms: notRooms } });
+        }
 
         const localTimeoutMs = this.opts.pollTimeout! + BUFFER_PERIOD_MS;
 
@@ -336,9 +340,9 @@ export class SyncApi {
         );
 
         const qps: ISyncParams = {
-            "timeout": 0, // don't want to block since this is a single isolated req
-            "filter": filterId,
-            "org.matrix.msc4222.use_state_after": true,
+            timeout: 0, // don't want to block since this is a single isolated req
+            filter: filterId,
+            use_state_after: true,
         };
 
         const data = await client.http.authedRequest<ISyncResponse>(Method.Get, "/sync", qps as any, undefined, {
@@ -405,6 +409,14 @@ export class SyncApi {
         return this.client.roomInitialSync(roomId, limit).then((response) => {
             if (this._peekRoom?.roomId !== roomId) {
                 throw new Error("Peeking aborted");
+            }
+
+            // The room may have reached the store some other way while we waited, e.g. /sync returned it because
+            // we are joined to it. Replacing it would leave its listeners on a room the store no longer updates.
+            const existingRoom = client.getRoom(roomId);
+            if (existingRoom) {
+                this.stopPeeking();
+                return existingRoom;
             }
 
             // make sure things are init'd
@@ -695,21 +707,6 @@ export class SyncApi {
 
     private savedSyncPromise?: Promise<void>;
 
-    /** Restore saved rooms without waiting for server discovery or starting network sync. */
-    public restoreFromCache(): Promise<void> {
-        return (this.savedSyncPromise ??= this.client.store
-            .getSavedSync()
-            .then((savedSync) => {
-                this.syncOpts.logger.debug(`Got reply from saved sync, exists? ${!!savedSync}`);
-                if (savedSync && !this.stopped) {
-                    return this.syncFromCache(savedSync);
-                }
-            })
-            .catch((err) => {
-                this.syncOpts.logger.error("Getting saved sync failed", err);
-            }));
-    }
-
     /**
      * Main entry point
      */
@@ -733,7 +730,17 @@ export class SyncApi {
             return tok;
         });
 
-        void this.restoreFromCache();
+        this.savedSyncPromise = this.client.store
+            .getSavedSync()
+            .then((savedSync) => {
+                this.syncOpts.logger.debug(`Got reply from saved sync, exists? ${!!savedSync}`);
+                if (savedSync) {
+                    return this.syncFromCache(savedSync);
+                }
+            })
+            .catch((err) => {
+                this.syncOpts.logger.error("Getting saved sync failed", err);
+            });
 
         // We need to do one-off checks before we can begin the /sync loop.
         // These are:
@@ -773,6 +780,9 @@ export class SyncApi {
                 initialFilter.setTimelineLimit(this.opts.initialSyncLimit!);
                 // Use an inline filter, no point uploading it for a single usage
                 firstSyncFilter = JSON.stringify(initialFilter.getDefinition());
+                // An initial sync doesn't tell us about changed devices, so we
+                // need to reset the device tracking.
+                await this.syncOpts.cryptoCallbacks?.markAllTrackedUsersAsDirty();
             }
 
             // Send this first sync request here so we can then wait for the saved
@@ -791,7 +801,6 @@ export class SyncApi {
      * Stops the sync object from syncing.
      */
     public stop(): void {
-        this.stopped = true;
         this.syncOpts.logger.debug("SyncApi.stop");
         // It is necessary to check for the existance of
         // globalThis.window AND globalThis.window.removeEventListener.
@@ -852,12 +861,7 @@ export class SyncApi {
             this.syncOpts.logger.error("Error processing cached sync", e);
         }
 
-        // Don't emit a prepared if we've bailed because the store is invalid:
-        // in this case the client will not be usable until stopped & restarted
-        // so this would be useless and misleading.
-        if (!this.storeIsInvalid && !this.stopped) {
-            this.updateSyncState(SyncState.Prepared, syncEventData);
-        }
+        this.updateSyncState(SyncState.Prepared, syncEventData);
     }
 
     /**
@@ -979,7 +983,7 @@ export class SyncApi {
         const qps: ISyncParams = {
             filter,
             timeout,
-            "org.matrix.msc4222.use_state_after": true,
+            use_state_after: true,
         };
 
         if (this.opts.disablePresence) {
@@ -1271,7 +1275,7 @@ export class SyncApi {
             joinRooms.map(async (joinObj) => {
                 const room = joinObj.room;
                 const stateEvents = this.mapSyncEventsFormat(joinObj.state, room);
-                const stateAfterEvents = this.mapSyncEventsFormat(joinObj["org.matrix.msc4222.state_after"], room);
+                const stateAfterEvents = this.mapSyncEventsFormat(joinObj["state_after"], room);
                 // Prevent events from being decrypted ahead of time
                 // this helps large account to speed up faster
                 // room::decryptCriticalEvent is in charge of decrypting all the events
@@ -1279,13 +1283,13 @@ export class SyncApi {
                 const timelineEvents = this.mapSyncEventsFormat(joinObj.timeline, room, false);
                 const ephemeralEvents = this.mapSyncEventsFormat(joinObj.ephemeral);
                 const accountDataEvents = this.mapSyncEventsFormat(joinObj.account_data);
-                const stickyEvents = this.mapSyncEventsFormat(joinObj.msc4354_sticky);
+                const stickyEvents = this.mapSyncEventsFormat(joinObj.msc4354_sticky, room);
 
                 // If state_after is present, this is the events that form the state at the end of the timeline block and
                 // regular timeline events do *not* count towards state. If it's not present, then the state is formed by
                 // the state events plus the timeline events. Note mapSyncEventsFormat returns an empty array if the field
                 // is absent so we explicitly check the field on the original object.
-                const eventsFormingFinalState = joinObj["org.matrix.msc4222.state_after"]
+                const eventsFormingFinalState = joinObj["state_after"]
                     ? stateAfterEvents
                     : stateEvents.concat(timelineEvents);
 
@@ -1435,7 +1439,7 @@ export class SyncApi {
                 }
 
                 try {
-                    if ("org.matrix.msc4222.state_after" in joinObj) {
+                    if ("state_after" in joinObj) {
                         await this.injectRoomEvents(
                             room,
                             undefined,
@@ -1498,7 +1502,7 @@ export class SyncApi {
                 // all state events are emitted by "state_after"
                 // all state events in the timeline are either duplicates or are outdated and should be ignored
                 const filteredTimelineEvents =
-                    "org.matrix.msc4222.state_after" in joinObj
+                    "state_after" in joinObj
                         ? timelineEvents.filter((timelineEvent) => !timelineEvent.isState())
                         : timelineEvents;
                 filteredTimelineEvents.forEach(emitEvent);
@@ -1789,13 +1793,10 @@ export class SyncApi {
         stateAfterEvents?: MatrixEvent[];
     }> {
         const stateEvents = this.mapSyncEventsFormat(wrappedRoom.state, wrappedRoom.room);
-        const stateAfterEvents = this.mapSyncEventsFormat(
-            wrappedRoom["org.matrix.msc4222.state_after"],
-            wrappedRoom.room,
-        );
+        const stateAfterEvents = this.mapSyncEventsFormat(wrappedRoom["state_after"], wrappedRoom.room);
         const timelineEvents = this.mapSyncEventsFormat(wrappedRoom.timeline, wrappedRoom.room);
 
-        if ("org.matrix.msc4222.state_after" in wrappedRoom) {
+        if ("state_after" in wrappedRoom) {
             await this.injectRoomEvents(wrappedRoom.room, undefined, stateAfterEvents, timelineEvents);
         } else {
             await this.injectRoomEvents(wrappedRoom.room, stateEvents, undefined, timelineEvents);
@@ -1973,6 +1974,7 @@ export function _createAndReEmitRoom(client: MatrixClient, roomId: string, opts:
         RoomEvent.Redaction,
         RoomEvent.RedactionCancelled,
         RoomEvent.Receipt,
+        RoomEvent.RetentionChanged,
         RoomEvent.Tags,
         RoomEvent.LocalEchoUpdated,
         RoomEvent.AccountData,

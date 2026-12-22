@@ -43,6 +43,11 @@ interface IOpts {
     // The filter object, if any, for this timelineSet.
     filter?: Filter;
     pendingEvents?: boolean;
+    /**
+     * Set to true for a room timeline set which should contain events from threads as well as those in the main
+     * timeline, such as a timeline set of all the files in the room. Has no effect for thread timeline sets.
+     */
+    includeThreadedEvents?: boolean;
 }
 
 export enum DuplicateStrategy {
@@ -63,6 +68,12 @@ export interface IAddEventToTimelineOptions extends Pick<
 > {
     /** Whether the sync response came from cache */
     fromCache?: boolean;
+    /**
+     * The other events being added in the same batch. A relation whose parent is in the batch but not yet
+     * in a timeline (back-pagination adds newest first) is placed as its parent will be, rather than dropped
+     * as a relation to an unknown event.
+     */
+    batch?: MatrixEvent[];
 }
 
 export interface IAddLiveEventOptions extends Pick<
@@ -131,6 +142,11 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
     public readonly relations: RelationsContainer;
     private readonly timelineSupport: boolean;
     private readonly displayPendingEvents: boolean;
+    /**
+     * Whether this timeline set contains events from threads as well as those in the main timeline.
+     * @see IOpts.includeThreadedEvents
+     */
+    public readonly includeThreadedEvents: boolean;
     private liveTimeline: EventTimeline;
     private timelines: EventTimeline[];
     private _eventIdToTimeline = new Map<string, EventTimeline>();
@@ -178,6 +194,7 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
         this.timelineSupport = Boolean(opts.timelineSupport);
         this.liveTimeline = new EventTimeline(this);
         this.displayPendingEvents = opts.pendingEvents !== false;
+        this.includeThreadedEvents = !thread && Boolean(opts.includeThreadedEvents);
 
         // just a list - *not* ordered.
         this.timelines = [this.liveTimeline];
@@ -501,6 +518,7 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
                 this.addEventToTimeline(event, timeline, {
                     toStartOfTimeline,
                     addToState,
+                    batch: events,
                 });
                 lastEventWasNew = true;
                 didUpdate = true;
@@ -656,7 +674,14 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
     public addEventToTimeline(
         event: MatrixEvent,
         timeline: EventTimeline,
-        { toStartOfTimeline, fromCache = false, roomState, timelineWasEmpty, addToState }: IAddEventToTimelineOptions,
+        {
+            toStartOfTimeline,
+            fromCache = false,
+            roomState,
+            timelineWasEmpty,
+            addToState,
+            batch,
+        }: IAddEventToTimelineOptions,
     ): void {
         if (timeline.getTimelineSet() !== this) {
             throw new Error(`EventTimelineSet.addEventToTimeline: Timeline=${timeline.toString()} does not belong " +
@@ -672,7 +697,7 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
         //
         // We can only run this check for timelines with a `room` because `canContain`
         // requires it
-        if (this.room && !this.canContain(event)) {
+        if (this.room && !this.canContain(event, batch)) {
             let eventDebugString = `event=${eventId}`;
             if (event.threadRootId) {
                 eventDebugString += `(belongs to thread=${event.threadRootId})`;
@@ -712,6 +737,14 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
      *
      * Will fire "Room.timeline" for each event added.
      *
+     * @param event - the event to insert
+     * @param timeline - the timeline to insert it into
+     * @param roomState - the room state to use for the event's metadata
+     * @param addToState - whether to apply the event to the room state
+     * @param liveEvent - true if this is a new event (e.g. from sync), as opposed to
+     *    one we fetched to fill in the timeline. Only new events inserted into the
+     *    live timeline are reported to listeners as live.
+     *
      * @internal
      *
      * @remarks
@@ -722,6 +755,7 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
         timeline: EventTimeline,
         roomState: RoomState,
         addToState: boolean,
+        liveEvent = false,
     ): void {
         if (timeline.getTimelineSet() !== this) {
             throw new Error(`EventTimelineSet.insertEventIntoTimeline: Timeline=${timeline.toString()} does not belong " +
@@ -786,10 +820,12 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
 
         const data: IRoomTimelineData = {
             timeline: timeline,
-            // The purpose of this method is inserting events in the middle of the
-            // timeline, so the events are, by definition, not live (whether or not
-            // we're adding them to the live timeline).
-            liveEvent: false,
+            // Events we fetched to fill in the timeline are not live, even when we
+            // add them to the live timeline (we don't want notifications for them).
+            // New events are live wherever they land in the live timeline: listeners
+            // that follow its end (e.g. a TimelineWindow) need to know it has grown,
+            // or they lose track of this event and the ones that arrive after it.
+            liveEvent: liveEvent && timeline === this.liveTimeline,
         };
         this.emit(RoomEvent.Timeline, event, this.room, false, false, data);
     }
@@ -928,14 +964,16 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
      * Determine whether a given event can sanely be added to this event timeline set,
      * for timeline sets relating to a thread, only return true for events in the same
      * thread timeline, for timeline sets not relating to a thread only return true
-     * for events which should be shown in the main room timeline.
+     * for events which should be shown in the main room timeline (or in any thread
+     * timeline as well, if {@link EventTimelineSet#includeThreadedEvents} is set).
      * Requires the `room` property to have been set at EventTimelineSet construction time.
      *
      * @param event - the event to check whether it belongs to this timeline set.
+     * @param batch - other events being added alongside, in which the event's parent may be found
      * @throws Error if `room` was not set when constructing this timeline set.
      * @returns whether the event belongs to this timeline set.
      */
-    public canContain(event: MatrixEvent): boolean {
+    public canContain(event: MatrixEvent, batch?: MatrixEvent[]): boolean {
         if (!this.room) {
             throw new Error(
                 "Cannot call `EventTimelineSet::canContain without a `room` set. " +
@@ -943,7 +981,7 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
             );
         }
 
-        const { threadId, shouldLiveInRoom, shouldLiveInThread } = this.room.eventShouldLiveIn(event);
+        const { threadId, shouldLiveInRoom, shouldLiveInThread } = this.room.eventShouldLiveIn(event, batch);
 
         if (this.thread) {
             return this.thread.id === threadId;
@@ -955,6 +993,10 @@ export class EventTimelineSet extends TypedEventEmitter<EmittedEvents, EventTime
                     this.room?.roomId
                 } eventId=${event.getId()} threadId=${event.threadRootId}`,
             );
+        }
+
+        if (this.includeThreadedEvents) {
+            return shouldLiveInRoom || shouldLiveInThread;
         }
 
         return shouldLiveInRoom;

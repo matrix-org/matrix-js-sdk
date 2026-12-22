@@ -30,6 +30,7 @@ import {
     type RoomNameEventContent,
     type RoomPinnedEventsEventContent,
     type RoomPolicyContent,
+    type UnstableRoomPolicyContent,
     type RoomPowerLevelsEventContent,
     type RoomServerAclEventContent,
     type RoomThirdPartyInviteEventContent,
@@ -61,7 +62,11 @@ import {
     type RtcSlotEventContent,
 } from "../matrixrtc/types.ts";
 import { type M_POLL_END, type M_POLL_START, type PollEndEventContent, type PollStartEventContent } from "./polls.ts";
-import { type RtcMembershipData, type SessionMembershipData } from "../matrixrtc/membershipData/index.ts";
+import {
+    type RtcLeftMembershipData,
+    type RtcMembershipData,
+    type SessionMembershipData,
+} from "../matrixrtc/membershipData/index.ts";
 import { type LocalNotificationSettings } from "./local_notifications.ts";
 import { type IPushRules } from "./PushRules.ts";
 import { type SecretInfo, type SecretStorageKeyDescription } from "../secret-storage.ts";
@@ -112,6 +117,11 @@ export enum EventType {
     CallReplaces = "m.call.replaces",
     CallAssertedIdentity = "m.call.asserted_identity",
     CallAssertedIdentityPrefix = "org.matrix.call.asserted_identity",
+    /**
+     * To-device event type used to share MatrixRTC per-member encryption keys.
+     *
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
+     */
     CallEncryptionKeysPrefix = "io.element.call.encryption_keys",
     KeyVerificationRequest = "m.key.verification.request",
     KeyVerificationStart = "m.key.verification.start",
@@ -157,14 +167,45 @@ export enum EventType {
     GroupCallMemberPrefix = "org.matrix.msc3401.call.member",
 
     // MatrixRTC events
+
+    /**
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+     * which is merged but the MatrixRTC implementation as a whole is still settling.
+     */
     RTCSlot = "org.matrix.msc4143.rtc.slot",
+    /**
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+     * which is merged but the MatrixRTC implementation as a whole is still settling.
+     * @deprecated Use {@link EventType.RTCMembershipStable} instead.
+     */
     RTCMembership = "org.matrix.msc4143.rtc.member",
+    /**
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+     * which is merged but the MatrixRTC implementation as a whole is still settling.
+     */
+    RTCMembershipStable = "m.rtc.member",
+    /**
+     * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+     * which is merged but the MatrixRTC implementation as a whole is still settling.
+     */
+    RTCEncryptionKey = "m.rtc.encryption_key",
+    /**
+     * @experimental Part of [MSC4075](https://github.com/matrix-org/matrix-spec-proposals/pull/4075).
+     */
     CallNotify = "org.matrix.msc4075.call.notify",
+    /**
+     * @experimental Part of [MSC4075](https://github.com/matrix-org/matrix-spec-proposals/pull/4075).
+     */
     RTCNotification = "org.matrix.msc4075.rtc.notification",
+    /**
+     * @experimental Part of [MSC4075](https://github.com/matrix-org/matrix-spec-proposals/pull/4075)
+     *  (which has absorbed [MSC4310](https://github.com/matrix-org/matrix-spec-proposals/pull/4310)).
+     */
     RTCDecline = "org.matrix.msc4310.rtc.decline",
 
     // Policy servers
-    RoomPolicy = "org.matrix.msc4284.policy",
+    RoomPolicy = "m.room.policy",
+    RoomPolicyUnstable = "org.matrix.msc4284.policy",
 
     // Retention
     RetentionPolicy = "m.room.retention",
@@ -246,15 +287,6 @@ export const UNSTABLE_MSC3089_BRANCH = new UnstableValue("m.branch", "org.matrix
  * including its eventual removal.
  */
 export const UNSTABLE_MSC2716_MARKER = new UnstableValue("m.room.marker", "org.matrix.msc2716.marker");
-
-/**
- * Name of the request property for relation based redactions.
- * {@link https://github.com/matrix-org/matrix-spec-proposals/pull/3912}
- */
-export const MSC3912_RELATION_BASED_REDACTIONS_PROP = new UnstableValue(
-    "with_rel_types",
-    "org.matrix.msc3912.with_relations",
-);
 
 /**
  * Functional members type for declaring a purpose of room members (e.g. helpful bots).
@@ -361,7 +393,12 @@ export interface TimelineEvents {
     [M_BEACON.name]: MBeaconEventContent;
     [M_POLL_START.name]: PollStartEventContent;
     [M_POLL_END.name]: PollEndEventContent;
-    [EventType.RTCMembership]: RtcMembershipData | { msc4354_sticky_key: string }; // An object containing just the sticky key is empty.
+    [EventType.RTCMembership]:
+        | RtcMembershipData
+        | RtcLeftMembershipData
+        // Left memberships predating `member.membership` only carry the slot ID and the sticky key.
+        | { slot_id: string; msc4354_sticky_key: string };
+    [EventType.RTCMembershipStable]: RtcMembershipData | RtcLeftMembershipData;
 }
 
 /**
@@ -391,8 +428,9 @@ export interface StateEvents {
     [EventType.PolicyRuleRoom]: PolicyRuleEventContent | EmptyObject;
     [EventType.PolicyRuleServer]: PolicyRuleEventContent | EmptyObject;
 
-    // MSC4284: Policy servers
+    // Policy servers
     [EventType.RoomPolicy]: RoomPolicyContent | EmptyObject;
+    [EventType.RoomPolicyUnstable]: UnstableRoomPolicyContent | EmptyObject;
 
     // MSC3401
     [EventType.GroupCallPrefix]: IGroupCallRoomState;

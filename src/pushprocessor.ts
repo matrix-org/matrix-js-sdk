@@ -14,6 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
+import { RE2JS } from "re2js";
+
 import { deepCompare, escapeRegExp, globToRegexp, isNullOrUndefined } from "./utils.ts";
 import { type Logger } from "./logger.ts";
 import { type MatrixClient } from "./client.ts";
@@ -81,7 +83,7 @@ const DEFAULT_OVERRIDE_RULES: Record<string, IPushRule> = {
         ],
     },
     ".m.rule.reaction": {
-        // For homeservers which don't support MSC2153 yet
+        // For homeservers which don't support MSC2677 yet
         rule_id: ".m.rule.reaction",
         default: true,
         enabled: true,
@@ -94,9 +96,9 @@ const DEFAULT_OVERRIDE_RULES: Record<string, IPushRule> = {
         ],
         actions: [PushRuleActionName.DontNotify],
     },
-    ".org.matrix.msc3786.rule.room.server_acl": {
+    ".m.rule.room.server_acl": {
         // For homeservers which don't support MSC3786 yet
-        rule_id: ".org.matrix.msc3786.rule.room.server_acl",
+        rule_id: ".m.rule.room.server_acl",
         default: true,
         enabled: true,
         conditions: [
@@ -113,6 +115,15 @@ const DEFAULT_OVERRIDE_RULES: Record<string, IPushRule> = {
         ],
         actions: [],
     },
+};
+
+/**
+ * The stable IDs of default rules, by the unstable IDs that servers which implemented them before they were in the spec
+ * send them under. A rule under an unstable ID stands in for the stable one, rather than having it added alongside.
+ */
+const STABLE_IDS_OF_UNSTABLE_DEFAULT_RULES: Record<string, string> = {
+    // Sent by Synapse 1.59 to 1.69, with `experimental_features.msc3786_enabled`
+    ".org.matrix.msc3786.rule.room.server_acl": ".m.rule.room.server_acl",
 };
 
 // A special rule id for `EXPECTED_DEFAULT_OVERRIDE_RULE_IDS` and friends which denotes where user-defined rules live in the order.
@@ -133,7 +144,6 @@ const EXPECTED_DEFAULT_OVERRIDE_RULE_IDS: OrderedRules = [
     RuleId.Tombstone,
     ".m.rule.reaction",
     ".m.rule.room.server_acl",
-    ".org.matrix.msc3786.rule.room.server_acl",
     ".m.rule.suppress_edits",
 ];
 
@@ -205,7 +215,7 @@ function mergeRulesWithDefaults(
     const newRules: IPushRule[] = [];
     // Merge our expected rules (including the incoming custom rules) into the incoming default rules.
     for (const rule of incomingDefaultRules) {
-        const ruleIndex = orderedRuleIds.indexOf(rule.rule_id);
+        const ruleIndex = orderedRuleIds.indexOf(STABLE_IDS_OF_UNSTABLE_DEFAULT_RULES[rule.rule_id] ?? rule.rule_id);
         if (ruleIndex === -1) {
             // an unrecognised rule; copy it over
             newRules.push(rule);
@@ -322,6 +332,9 @@ export class PushProcessor {
      * Create a RegExp object for the given glob pattern with a single capture group around the pattern itself, caching the result.
      * No cache invalidation is present currently,
      * as this will be inherently bounded to the size of the user's own push rules.
+     *
+     * @deprecated Do not use this to evaluate untrusted push rule data: the resulting RegExp can
+     * backtrack catastrophically.
      * @param pattern - the glob pattern to convert to a RegExp
      * @param alignToWordBoundary - whether to align the pattern to word boundaries,
      *     as specified for `content.body` matches, will use lookaround assertions to ensure the match only includes the pattern
@@ -338,6 +351,26 @@ export class PushProcessor {
             );
         }
         return PushProcessor.cachedGlobToRegex[cacheKey];
+    }
+
+    /**
+     * Create a linear-time RE2 matcher for the given glob pattern, caching the result.
+     * Push rule patterns are homeserver-controlled, so they must not be compiled to a backtracking RegExp.
+     * @param pattern - the glob pattern
+     * @param alignToWordBoundary - whether to align the pattern to word boundaries, as specified for `content.body` matches
+     */
+    private static getPushRuleGlobRe2(pattern: string, alignToWordBoundary: boolean): RE2JS {
+        // RE2 has no lookaround, but consuming the boundary characters is equivalent for a boolean test.
+        const [prefix, suffix] = alignToWordBoundary ? ["(?:^|\\W)", "(?:\\W|$)"] : ["^", "$"];
+        const cacheKey = `${alignToWordBoundary}-${pattern}`;
+
+        if (!PushProcessor.cachedGlobToRe2[cacheKey]) {
+            PushProcessor.cachedGlobToRe2[cacheKey] = RE2JS.compile(
+                prefix + "(" + globToRegexp(pattern) + ")" + suffix,
+                RE2JS.CASE_INSENSITIVE,
+            );
+        }
+        return PushProcessor.cachedGlobToRe2[cacheKey];
     }
 
     /**
@@ -388,6 +421,7 @@ export class PushProcessor {
     }
 
     private static cachedGlobToRegex: Record<string, RegExp> = {}; // $glob: RegExp
+    private static cachedGlobToRe2: Record<string, RE2JS> = {}; // $glob: RE2JS
 
     private matchingRuleFromKindSet(ev: MatrixEvent, kindset: PushRuleSet): IAnnotatedPushRule | null {
         for (const kind of RULEKINDS_IN_ORDER) {
@@ -601,8 +635,7 @@ export class PushProcessor {
 
         // Align to word boundary on `content.body` matches, whole string otherwise
         // https://spec.matrix.org/v1.13/client-server-api/#conditions-1
-        const regex = PushProcessor.getPushRuleGlobRegex(cond.pattern, cond.key === "content.body");
-        return !!val.match(regex);
+        return PushProcessor.getPushRuleGlobRe2(cond.pattern, cond.key === "content.body").test(val);
     }
 
     /**

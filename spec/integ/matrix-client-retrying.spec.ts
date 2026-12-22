@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import type HttpBackend from "matrix-mock-request";
+import type HttpBackend from "../test-utils/HttpBackend";
 import { EventStatus, type MatrixClient, MatrixScheduler, MsgType, RoomEvent } from "../../src/matrix";
 import { Room } from "../../src/models/room";
 import { TestClient } from "../TestClient";
@@ -86,8 +86,9 @@ describe("MatrixClient retrying", function () {
         const ev1 = tl[0];
         const ev2 = tl[1];
 
+        // the second message is queued immediately behind the first, before either is encrypted (if necessary)
         expect(ev1.status).toEqual(EventStatus.SENDING);
-        expect(ev2.status).toEqual(EventStatus.SENDING);
+        expect(ev2.status).toEqual(EventStatus.QUEUED);
 
         // the first message should get sent, and the second should get queued
         httpBackend!

@@ -56,13 +56,16 @@ import {
     BOB_SIGNED_TEST_DEVICE_DATA,
     BOB_TEST_USER_ID,
     CURVE25519_KEY_BACKUP_DATA,
+    MASTER_CROSS_SIGNING_PRIVATE_KEY_BASE64,
     MASTER_CROSS_SIGNING_PUBLIC_KEY_BASE64,
+    SELF_CROSS_SIGNING_PRIVATE_KEY_BASE64,
     SIGNED_CROSS_SIGNING_KEYS_DATA,
     SIGNED_TEST_DEVICE_DATA,
     TEST_DEVICE_ID,
     TEST_DEVICE_PUBLIC_ED25519_KEY_BASE64,
     TEST_ROOM_ID,
     TEST_USER_ID,
+    USER_CROSS_SIGNING_PRIVATE_KEY_BASE64,
 } from "../../test-utils/crypto-test-data";
 import { mockInitialApiRequests } from "../../test-utils/mockEndpoints";
 import { E2EKeyResponder } from "../../test-utils/E2EKeyResponder";
@@ -546,11 +549,19 @@ describe("verification", () => {
             expect(qrCodeBuffer).toBeUndefined();
         });
 
-        it("can verify another by scanning their QR code", async () => {
+        it("can verify another device by scanning their QR code", async () => {
             aliceClient = await startTestClient();
-            // we need cross-signing keys for a QR code verification
-            e2eKeyResponder.addCrossSigningData(SIGNED_CROSS_SIGNING_KEYS_DATA);
             await waitForDeviceList();
+
+            // The dummy device will show a QR code in "self-verifying, untrusted master key" mode, so Alice needs to
+            // trust the master key. Give her the private cross-signing keys.
+            await aliceClient.getCrypto()!.importSecretsBundle!({
+                cross_signing: {
+                    master_key: MASTER_CROSS_SIGNING_PRIVATE_KEY_BASE64,
+                    self_signing_key: SELF_CROSS_SIGNING_PRIVATE_KEY_BASE64,
+                    user_signing_key: USER_CROSS_SIGNING_PRIVATE_KEY_BASE64,
+                },
+            });
 
             // Alice sends a m.key.verification.request
             const [, request] = await Promise.all([
@@ -1719,7 +1730,7 @@ function sha256(commitmentStr: string): string {
 }
 
 function encodeUnpaddedBase64(uint8Array: ArrayLike<number>): string {
-    return Buffer.from(uint8Array).toString("base64").replace(/=+$/g, "");
+    return Buffer.from(uint8Array).toString("base64").replace(/[=]+$/g, "");
 }
 
 /** build an m.key.verification.request to-device message originating from the dummy device */

@@ -54,6 +54,16 @@ export class ClientStoppedError extends Error {
 }
 
 /**
+ * This error is thrown when an operation did not complete within the time allotted to it.
+ */
+export class TimeoutError extends Error {
+    public constructor(message = "Operation timed out") {
+        super(message);
+        this.name = "TimeoutError";
+    }
+}
+
+/**
  * This error is thrown when the Homeserver does not support the delayed events endpoints.
  */
 export class UnsupportedDelayedEventsEndpointError extends Error {
@@ -67,8 +77,9 @@ export class UnsupportedDelayedEventsEndpointError extends Error {
             | "sendScheduledDelayedEvent"
             | "sendDelayedStateEvent"
             | "getDelayedEvents",
+        options?: ErrorOptions,
     ) {
-        super(message);
+        super(message, options);
         this.name = "UnsupportedDelayedEventsEndpointError";
     }
 }
@@ -80,8 +91,9 @@ export class UnsupportedStickyEventsEndpointError extends Error {
     public constructor(
         message: string,
         public clientEndpoint: "sendStickyEvent" | "sendStickyStateEvent",
+        options?: ErrorOptions,
     ) {
-        super(message);
+        super(message, options);
         this.name = "UnsupportedStickyEventsEndpointError";
     }
 }

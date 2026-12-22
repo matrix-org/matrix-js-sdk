@@ -27,6 +27,7 @@ import { ReEmitter } from "../../../src/ReEmitter";
 import { Feature, ServerSupport } from "../../../src/feature";
 import { eventMapperFor } from "../../../src/event-mapper";
 import { sleep } from "../../../src/utils.ts";
+import { TimelineWindow } from "../../../src/timeline-window";
 
 describe("Thread", () => {
     describe("constructor", () => {
@@ -679,26 +680,30 @@ describe("Thread", () => {
                 expect(secondLastEvent.getContent().body).toEqual("edit");
             });
 
-            it("Adds edits fetched on demand to the thread timeline and applies them", async () => {
-                // Given we don't support recursive relations
+            /**
+             * A thread on a server without recursive relations, a message for it, and an edit to
+             * that message which the server provides on demand. The message is not added yet.
+             */
+            async function threadWithEditFetchedOnDemand() {
                 const client = createClient(new Map([[Feature.RelationsRecursion, ServerSupport.Unsupported]]));
-                // And we have a thread
                 const user = "@alice:matrix.org";
                 const room = "!room:z";
                 const thread = await createThread(client, user, room);
-
-                // When a message is added to the thread, and an edit to it is provided on demand
                 const messageToEdit = createThreadMessage(thread.id, user, room, "Thread reply");
                 // (fetchEditsWhereNeeded only applies to encrypted messages for some reason)
                 messageToEdit.event.type = EventType.RoomMessageEncrypted;
                 const editEvent = mkEdit(messageToEdit, client, user, room, "edit");
                 vi.mocked(client.relations).mockImplementation(async (_roomId, eventId) => {
-                    if (eventId === messageToEdit.getId()) {
-                        return { events: [editEvent] };
-                    } else {
-                        return { events: [] };
-                    }
+                    return { events: eventId === messageToEdit.getId() ? [editEvent] : [] };
                 });
+                return { thread, messageToEdit, editEvent };
+            }
+
+            it("Adds edits fetched on demand to the thread timeline and applies them", async () => {
+                // Given we don't support recursive relations, and we have a thread
+                const { thread, messageToEdit, editEvent } = await threadWithEditFetchedOnDemand();
+
+                // When a message is added to the thread, and an edit to it is provided on demand
                 thread.addEvent(messageToEdit, false);
                 await sleep(0); // wait for events to update
 
@@ -711,6 +716,87 @@ describe("Thread", () => {
                 // And the first message has been edited
                 expect(secondLastEvent.getContent().body).toEqual("edit");
             });
+
+            it("Does not report edits fetched on demand as live events", async () => {
+                // Given we don't support recursive relations, and we have a thread
+                const { thread, messageToEdit, editEvent } = await threadWithEditFetchedOnDemand();
+                const liveEvents: MatrixEvent[] = [];
+                thread.timelineSet.on(RoomEvent.Timeline, (event, _room, _toStartOfTimeline, _removed, data) => {
+                    if (data.liveEvent) liveEvents.push(event);
+                });
+
+                // When a message is added to the thread, and an edit to it is fetched on demand
+                thread.addEvent(messageToEdit, false);
+                await sleep(0); // wait for events to update
+
+                // Then the edit is added at the end of the timeline, but only the
+                // message is reported as live: the edit may be old
+                expect(thread.timeline.at(-1)).toBe(editEvent);
+                expect(liveEvents).toEqual([messageToEdit]);
+            });
+        });
+    });
+
+    describe("initial events fetch", () => {
+        it("fetches the initial events of at most 3 threads at a time", async () => {
+            const previousSupport = Thread.hasServerSideSupport;
+            Thread.setServerSideSupport(FeatureSupport.Stable);
+            try {
+                const myUserId = "@alice:example.org";
+                const testClient = new TestClient(myUserId, "DEVICE", "ACCESS_TOKEN", undefined, {
+                    timelineSupport: false,
+                });
+                const client = testClient.client;
+                client.supportsThreads = vi.fn().mockReturnValue(true);
+                const room = new Room("!room:z", client, myUserId, {
+                    pendingEventOrdering: PendingEventOrdering.Detached,
+                });
+                vi.spyOn(client, "getRoom").mockReturnValue(room);
+                const roots = new Map<string, MatrixEvent>();
+                vi.spyOn(client, "fetchRoomEvent").mockImplementation(
+                    async (_roomId, eventId) => roots.get(eventId)!.event,
+                );
+                const pending: (() => void)[] = [];
+                vi.spyOn(client, "paginateEventTimeline").mockImplementation(
+                    () => new Promise((resolve) => pending.push(() => resolve(true))),
+                );
+
+                // Opening a thread list creates every thread in the room at once; each wants its initial events.
+                for (let i = 0; i < 5; i++) {
+                    const root = mkMessage({ room: room.roomId, user: myUserId, msg: `Root ${i}`, event: true });
+                    roots.set(root.getId()!, root);
+                    const reply = mkMessage({
+                        room: room.roomId,
+                        user: myUserId,
+                        msg: "Reply",
+                        relatesTo: { rel_type: THREAD_RELATION_TYPE.name, event_id: root.getId()! },
+                        event: true,
+                    });
+                    root.setUnsigned({
+                        "m.relations": {
+                            [THREAD_RELATION_TYPE.name]: {
+                                count: 1,
+                                current_user_participated: true,
+                                latest_event: reply.event,
+                            },
+                        },
+                    });
+                    room.createThread(root.getId()!, root, [], false);
+                }
+                await sleep(0);
+                expect(client.paginateEventTimeline).toHaveBeenCalledTimes(3);
+                pending.shift()!();
+                await sleep(0);
+                expect(client.paginateEventTimeline).toHaveBeenCalledTimes(4);
+                pending.shift()!();
+                pending.shift()!();
+                await sleep(0);
+                expect(client.paginateEventTimeline).toHaveBeenCalledTimes(5);
+                for (const finish of pending) finish();
+                await sleep(0);
+            } finally {
+                Thread.setServerSideSupport(previousSupport);
+            }
         });
     });
 
@@ -773,6 +859,67 @@ describe("Thread", () => {
                 const firstEvent = thread.timeline.at(0)!;
                 expect(lastEvent).toBe(message1);
                 expect(firstEvent).toBe(message2);
+            });
+
+            it("Keeps a window on the live timeline in step when a reaction arrives before a reply", async () => {
+                // Given a thread on a server without relations recursion support,
+                // so reactions are inserted into the thread timeline by timestamp
+                const client = createClient();
+                const user = "@alice:matrix.org";
+                const bot = "@bot:matrix.org";
+                const room = "!room:z";
+                const thread = await createThread(client, user, room);
+                const message = createThreadMessage(thread.id, user, room, "message");
+                thread.addEvent(message, false);
+                const timelineWindow = await followLiveTimeline(client, thread);
+
+                // When the bot reacts to the message and then replies
+                const reaction = mkReaction(message, client, bot, room, message.getTs() + 1);
+                thread.addEvent(reaction, false);
+                const reply = makeThreadEvent({
+                    event: true,
+                    user: bot,
+                    room,
+                    msg: "reply",
+                    ts: message.getTs() + 2,
+                    rootEventId: thread.id,
+                    replyToEventId: message.getId(),
+                });
+                thread.addEvent(reply, false);
+
+                // Then the window ends with the reply, not with the reaction
+                expect(thread.timeline.slice(-2)).toEqual([reaction, reply]);
+                expect(timelineWindow.getEvents().slice(-2)).toEqual([reaction, reply]);
+            });
+
+            it("Keeps a window on the live timeline in step when replies arrive out of order", async () => {
+                // Given a thread, and a window that follows its live end
+                const client = createClient();
+                const user = "@alice:matrix.org";
+                const room = "!room:z";
+                const thread = await createThread(client, user, room);
+                const timelineWindow = await followLiveTimeline(client, thread);
+
+                // When two replies come in, but the later one has an older timestamp
+                const mkReply = (msg: string, ts: number): MatrixEvent =>
+                    makeThreadEvent({
+                        event: true,
+                        user,
+                        room,
+                        msg,
+                        ts,
+                        rootEventId: thread.id,
+                        replyToEventId: thread.id,
+                    });
+                const message1 = mkReply("message1", 20);
+                const message2 = mkReply("message2", 10);
+                thread.addEvent(message1, false);
+                thread.addEvent(message2, false);
+
+                // Then message2 is inserted before message1, and the window still
+                // shows the whole timeline, including message1
+                expect(thread.timeline.slice(-2)).toEqual([message2, message1]);
+                expect(timelineWindow.getEvents()).toEqual(thread.timeline);
             });
 
             it("Edit events are properly aggregated in threads with server-side support", async () => {
@@ -1134,6 +1281,21 @@ function createThreadMessage(threadId: string, user: string, room: string, msg: 
         rootEventId: threadId,
         replyToEventId: threadId,
     });
+}
+
+/**
+ * Create a window on the live end of a thread that moves forward one event for
+ * each live event, as element-web's TimelinePanel does while scrolled to the bottom.
+ */
+async function followLiveTimeline(client: MatrixClient, thread: Thread): Promise<TimelineWindow> {
+    const timelineWindow = new TimelineWindow(client, thread.timelineSet);
+    await timelineWindow.load();
+    thread.timelineSet.on(RoomEvent.Timeline, (_event, _room, toStartOfTimeline, _removed, data) => {
+        if (!toStartOfTimeline && data.liveEvent) {
+            void timelineWindow.paginate(Direction.Forward, 1, false);
+        }
+    });
+    return timelineWindow;
 }
 
 /**

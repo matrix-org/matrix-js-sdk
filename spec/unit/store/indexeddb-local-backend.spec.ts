@@ -18,6 +18,8 @@ import "fake-indexeddb/auto";
 
 import { LocalIndexedDBStoreBackend } from "../../../src/store/indexeddb-local-backend";
 import type { SyncUserProfile } from "../../../src/models/user";
+import type { IMinimalEvent, ISyncResponse } from "../../../src/sync-accumulator";
+import type { UserTuple } from "../../../src/store/indexeddb-backend";
 
 describe("LocalIndexedDBStoreBackend", () => {
     let backend: LocalIndexedDBStoreBackend;
@@ -28,6 +30,7 @@ describe("LocalIndexedDBStoreBackend", () => {
     });
 
     afterEach(async () => {
+        vi.restoreAllMocks();
         await backend.clearDatabase();
     });
 
@@ -59,5 +62,95 @@ describe("LocalIndexedDBStoreBackend", () => {
         await expect(backend.getUserProfile(userId)).resolves.toEqual(profile);
         backend.removeUserProfiles([userId]);
         await expect(backend.getUserProfile(userId)).resolves.toBeUndefined();
+    });
+
+    it("stores, retrieves and removes the pending events of a room", async () => {
+        const roomId = "!room:example.org";
+        const events = [{ type: "m.room.message", content: { body: "hello" } }];
+        const encrypted = { iv: "iv", ciphertext: "ciphertext", mac: "mac" };
+
+        await expect(backend.getPendingEvents(roomId)).resolves.toBeUndefined();
+        await backend.setPendingEvents(roomId, events);
+        await expect(backend.getPendingEvents(roomId)).resolves.toEqual(events);
+        await expect(backend.getPendingEvents("!other:example.org")).resolves.toBeUndefined();
+
+        await backend.setPendingEvents(roomId, encrypted);
+        await expect(backend.getPendingEvents(roomId)).resolves.toEqual(encrypted);
+
+        await backend.removePendingEvents(roomId);
+        await expect(backend.getPendingEvents(roomId)).resolves.toBeUndefined();
+    });
+
+    describe("syncToDatabase", () => {
+        const readPersisted = async () => {
+            const reader = new LocalIndexedDBStoreBackend(indexedDB, backend["dbName"].replace(/^matrix-js-sdk:/, ""));
+            await reader.connect();
+            try {
+                return { sync: await reader.getSavedSync(), presence: await reader.getUserPresenceEvents() };
+            } finally {
+                await reader.destroy();
+            }
+        };
+        const syncResp = (nextBatch: string, events: IMinimalEvent[] = []): ISyncResponse => ({
+            next_batch: nextBatch,
+            rooms: { join: {}, invite: {}, leave: {}, knock: {} },
+            account_data: { events },
+        });
+        const online: UserTuple = ["@alice:example.org", { type: "m.presence", content: { presence: "online" } }];
+        const offline: UserTuple = ["@alice:example.org", { type: "m.presence", content: { presence: "offline" } }];
+
+        it("writes no partial data on async write failure", async () => {
+            await backend.setSyncData(syncResp("saved", [{ type: "m.direct", content: { v: 1 } }]));
+            await backend.syncToDatabase([online]);
+
+            const realPut = IDBObjectStore.prototype.put;
+            vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args) {
+                return this.name === "accountData" ? this.add(args[0]) : realPut.apply(this, args);
+            });
+            await backend.setSyncData(syncResp("failed", [{ type: "m.direct", content: { v: 2 } }]));
+            await expect(backend.syncToDatabase([offline])).rejects.toMatchObject({ name: "ConstraintError" });
+
+            const { sync, presence } = await readPersisted();
+            expect(sync).toMatchObject({ nextBatch: "saved", accountData: [{ type: "m.direct", content: { v: 1 } }] });
+            expect(presence).toEqual([online]);
+        });
+
+        it("aborts transaction and allows future saves on synchronous throw", async () => {
+            await backend.setSyncData(syncResp("saved"));
+            await backend.syncToDatabase([online]);
+
+            const realPut = IDBObjectStore.prototype.put;
+            vi.spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (this: IDBObjectStore, ...args) {
+                if (this.name === "sync") throw new DOMException("Not clonable.", "DataCloneError");
+                return realPut.apply(this, args);
+            });
+            await backend.setSyncData(syncResp("thrown", [{ type: "m.direct", content: {} }]));
+            await expect(backend.syncToDatabase([offline])).rejects.toMatchObject({ name: "DataCloneError" });
+
+            const before = await readPersisted();
+            expect(before.sync).toMatchObject({ nextBatch: "saved", accountData: [] });
+            expect(before.presence).toEqual([online]);
+
+            vi.restoreAllMocks();
+            await backend.syncToDatabase([offline]);
+            const after = await readPersisted();
+            expect(after.sync?.nextBatch).toBe("thrown");
+            expect(after.presence).toEqual([offline]);
+        });
+
+        it("rejects when committing transaction aborts without an error event", async () => {
+            await backend.setSyncData(syncResp("saved"));
+            await backend.syncToDatabase([]);
+
+            const realPut = IDBObjectStore.prototype.put;
+            vi.spyOn(IDBObjectStore.prototype, "put").mockImplementationOnce(function (this: IDBObjectStore, ...args) {
+                const req = realPut.apply(this, args);
+                req.addEventListener("success", () => this.transaction.abort());
+                return req;
+            });
+            await backend.setSyncData(syncResp("aborted"));
+            await expect(backend.syncToDatabase([])).rejects.toMatchObject({ name: "AbortError" });
+            expect((await readPersisted()).sync?.nextBatch).toBe("saved");
+        });
     });
 });

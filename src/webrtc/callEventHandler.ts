@@ -20,7 +20,13 @@ import { CallDirection, CallError, CallErrorCode, CallState, createNewMatrixCall
 import { EventType } from "../@types/event.ts";
 import { ClientEvent, type MatrixClient } from "../client.ts";
 import { type MCallAnswer, type MCallHangupReject } from "./callEventTypes.ts";
-import { type GroupCall, GroupCallErrorCode, GroupCallEvent, GroupCallUnknownDeviceError } from "./groupCall.ts";
+import {
+    type GroupCall,
+    GroupCallError,
+    GroupCallErrorCode,
+    GroupCallEvent,
+    GroupCallUnknownDeviceError,
+} from "./groupCall.ts";
 import { RoomEvent } from "../models/room.ts";
 
 // Don't ring unless we'd be ringing for at least 3 seconds: the user needs some
@@ -285,12 +291,10 @@ export class CallEventHandler {
             try {
                 await call.initWithInvite(event);
             } catch (e) {
-                if (e instanceof CallError) {
-                    if (e.code === GroupCallErrorCode.UnknownDevice) {
-                        groupCall?.emit(GroupCallEvent.Error, e);
-                    } else {
-                        logger.error(e);
-                    }
+                if (e instanceof GroupCallError && e.code === GroupCallErrorCode.UnknownDevice) {
+                    groupCall?.emit(GroupCallEvent.Error, e);
+                } else if (e instanceof CallError) {
+                    logger.error(e);
                 }
             }
             this.calls.set(call.callId, call);

@@ -22,7 +22,7 @@ import { type Direction } from "../models/event-timeline.ts";
 import { type PushRuleAction } from "./PushRules.ts";
 import { type MatrixError } from "../matrix.ts";
 import { type IRoomEvent } from "../sync-accumulator.ts";
-import { type EventType, type RelationType, type RoomType } from "./event.ts";
+import { type EventType, type RoomType } from "./event.ts";
 
 export interface IJoinRoomOpts {
     /**
@@ -76,25 +76,16 @@ export interface KnockRoomOpts {
 
 export interface IRedactOpts {
     reason?: string;
-    /**
-     * If specified, then any events which relate to the event being redacted with
-     * any of the relationship types listed will also be redacted.
-     * Provide a "*" list item to tell the server to redact relations of any type.
-     *
-     * <b>Raises an Error if the server does not support it.</b>
-     * Check for server-side support before using this param with
-     * <code>client.canSupport.get(Feature.RelationBasedRedactions)</code>.
-     * {@link https://github.com/matrix-org/matrix-spec-proposals/pull/3912}
-     */
-    with_rel_types?: Array<RelationType | "*">;
 }
 
 export interface ISendEventResponse {
     event_id: string;
 }
 
+/** @deprecated Scheduling a delayed event with a `parent_delay_id` is no longer supported */
 export type SendDelayedEventRequestOpts = { parent_delay_id: string } | { delay: number; parent_delay_id?: string };
 
+/** @deprecated Scheduling a delayed event with a `parent_delay_id` is no longer supported */
 export function isSendDelayedEventRequestOpts(opts: object): opts is SendDelayedEventRequestOpts {
     if ("parent_delay_id" in opts && typeof opts.parent_delay_id !== "string") {
         // Invalid type, reject
@@ -102,7 +93,7 @@ export function isSendDelayedEventRequestOpts(opts: object): opts is SendDelayed
     }
     if ("delay" in opts && typeof opts.delay !== "number") {
         // Invalid type, reject.
-        return true;
+        return false;
     }
     // At least one of these fields must be specified.
     return "delay" in opts || "parent_delay_id" in opts;

@@ -68,6 +68,28 @@ export function determineFeatureSupport(stable: boolean, unstable: boolean): Fea
     }
 }
 
+/**
+ * Cap on how many threads fetch their initial events at the same time. Each fetch is a (recursive) `/relations`
+ * request, and opening a thread list creates every thread in the room at once; without a cap a room with dozens
+ * of threads fires dozens of concurrent heavy requests, which can starve everything else the homeserver worker is doing.
+ */
+const MAX_CONCURRENT_INITIAL_FETCHES = 3;
+let runningInitialFetches = 0;
+const waitingInitialFetches: (() => void)[] = [];
+
+async function withInitialFetchSlot<T>(fn: () => Promise<T>): Promise<T> {
+    if (runningInitialFetches >= MAX_CONCURRENT_INITIAL_FETCHES) {
+        await new Promise<void>((resolve) => waitingInitialFetches.push(resolve));
+    }
+    runningInitialFetches++;
+    try {
+        return await fn();
+    } finally {
+        runningInitialFetches--;
+        waitingInitialFetches.shift()?.();
+    }
+}
+
 export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerMap> {
     public static hasServerSideSupport = FeatureSupport.None;
     public static hasServerSideListSupport = FeatureSupport.None;
@@ -212,12 +234,12 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
 
     public static setServerSideSupport(status: FeatureSupport): void {
         Thread.hasServerSideSupport = status;
-        // XXX: This global latching behaviour is really unexpected and means that you can't undo when moving to a server without support
-        if (status !== FeatureSupport.Stable) {
-            FILTER_RELATED_BY_SENDERS.setPreferUnstable(true);
-            FILTER_RELATED_BY_REL_TYPES.setPreferUnstable(true);
-            THREAD_RELATION_TYPE.setPreferUnstable(true);
-        }
+        // Use the unstable identifiers only with a server which supports nothing but them: threads need no server
+        // support to be sent, so without any the stable identifiers are used, as the spec says.
+        const preferUnstable = status === FeatureSupport.Experimental;
+        FILTER_RELATED_BY_SENDERS.setPreferUnstable(preferUnstable);
+        FILTER_RELATED_BY_REL_TYPES.setPreferUnstable(preferUnstable);
+        THREAD_RELATION_TYPE.setPreferUnstable(preferUnstable);
     }
 
     public static setServerSideListSupport(status: FeatureSupport): void {
@@ -338,9 +360,13 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
      * the right place based on timestamp. (We should be using Sync Order but we
      * don't have it.)
      *
+     * @param event - the event to insert
+     * @param liveEvent - true if this is a new event (e.g. from sync) rather than
+     *    one we fetched, so that it is reported to listeners as live.
+     *
      * @internal
      */
-    public insertEventIntoTimeline(event: MatrixEvent): void {
+    public insertEventIntoTimeline(event: MatrixEvent, liveEvent = false): void {
         const eventId = event.getId();
         if (!eventId) {
             return;
@@ -349,7 +375,7 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
         if (this.findEventById(eventId)) {
             return;
         }
-        this.timelineSet.insertEventIntoTimeline(event, this.liveTimeline, this.roomState, false);
+        this.timelineSet.insertEventIntoTimeline(event, this.liveTimeline, this.roomState, false, liveEvent);
     }
 
     public addEvents(events: MatrixEvent[], toStartOfTimeline: boolean): void {
@@ -419,8 +445,8 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
                 // We think this event might be out of order, because isNewestReply
                 // is false (otherwise we would have gone into the earlier if
                 // clause), so try to insert it in the right place based on
-                // timestamp.
-                this.insertEventIntoTimeline(event);
+                // timestamp. It is still a new event, so report it as live.
+                this.insertEventIntoTimeline(event, true);
             }
         }
 
@@ -506,7 +532,7 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
                 this.client.canSupport.get(Feature.RelationsRecursion) ?? ServerSupport.Unsupported;
 
             if (recursionSupport === ServerSupport.Unsupported) {
-                this.insertEventIntoTimeline(event);
+                this.insertEventIntoTimeline(event, !toStartOfTimeline);
             } else {
                 this.addEventToTimeline(event, toStartOfTimeline);
             }
@@ -687,9 +713,9 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
                         this.timelineSet.addEventsToTimeline([this.rootEvent], true, false, this.liveTimeline, null);
                         this.liveTimeline.setPaginationToken(null, Direction.Backward);
                     } else {
-                        this.initalEventFetchProm = this.client.paginateEventTimeline(this.liveTimeline, {
-                            backwards: true,
-                        });
+                        this.initalEventFetchProm = withInitialFetchSlot(() =>
+                            this.client.paginateEventTimeline(this.liveTimeline, { backwards: true }),
+                        );
                         await this.initalEventFetchProm;
                     }
                     // We have now fetched the initial events, so set the flag. We need to do this before

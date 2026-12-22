@@ -147,7 +147,25 @@ export interface PolicyRuleEventContent {
     recommendation: PolicyRecommendation;
 }
 
+/**
+ * The content of an `m.room.policy` state event, which names the room's policy server.
+ * https://spec.matrix.org/latest/client-server-api/#mroompolicy
+ */
 export interface RoomPolicyContent {
+    /** The server name of the policy server. */
+    via: string;
+    /** The public keys of the policy server, by algorithm. */
+    public_keys: {
+        ed25519: string;
+        [algorithm: string]: string;
+    };
+}
+
+/**
+ * The content of an `org.matrix.msc4284.policy` state event, as sent before MSC4284 was in the spec.
+ * @deprecated Use the stable `m.room.policy` event and {@link RoomPolicyContent}.
+ */
+export interface UnstableRoomPolicyContent {
     via: string;
     public_key: string;
 }
