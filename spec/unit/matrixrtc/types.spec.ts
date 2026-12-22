@@ -235,7 +235,7 @@ describe("parseCallNotificationContent", () => {
     });
 
     it("rejects events that aren't notifications", async () => {
-        const notification = addNotification({}, { type: EventType.RTCMembership });
+        const notification = addNotification({}, { type: EventType.RTCMembershipStable });
         await expect(parse(notification)).rejects.toThrow();
     });
 
@@ -453,18 +453,20 @@ describe("parseCallNotificationContent", () => {
         const joinedContent = {
             slot_id: slotId,
             application: { type: "m.call" },
-            member: { user_id: userId, device_id: "DEVICE", id: "MEMBER" },
+            member: { user_id: userId, device_id: "DEVICE", id: "MEMBER", membership: "join" },
             transports: { published: [], can_subscribe: [] },
-            versions: [],
             msc4354_sticky_key: "MEMBER",
         };
-        // Left memberships only contain the slot ID and the sticky key.
-        const leftContent = { slot_id: slotId, msc4354_sticky_key: "MEMBER" };
+        const leftContent = {
+            slot_id: slotId,
+            member: { id: "MEMBER", membership: "leave" },
+            msc4354_sticky_key: "MEMBER",
+        };
 
         function addMembership(content: IContent, originServerTs = now, from = userId): void {
             store.addStickyEvents([
                 makeStickyEvent({
-                    type: EventType.RTCMembership,
+                    type: EventType.RTCMembershipStable,
                     sender: from,
                     content,
                     origin_server_ts: originServerTs,

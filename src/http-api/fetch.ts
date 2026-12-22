@@ -49,7 +49,9 @@ export class FetchHttpApi<O extends IHttpOpts> {
         }
         opts.useAuthorizationHeader = opts.useAuthorizationHeader ?? true;
 
-        this.tokenManager = new TokenManager(opts);
+        // Token requests share this instance's abort controller, so that `abort()` aborts
+        // them along with any in-flight C-S API requests.
+        this.tokenManager = new TokenManager(opts, () => this.abortController.signal);
     }
 
     public abort(): void {
@@ -138,43 +140,133 @@ export class FetchHttpApi<O extends IHttpOpts> {
         body?: Body,
         paramOpts: IRequestOpts = {},
     ): Promise<T> {
-        return this.doAuthedRequest<T>(1, method, path, queryParams, body, paramOpts);
+        return this.withTokenRefresh((accessToken) => {
+            // avoid mutating paramOpts so they can be used on retry
+            const opts = deepCopy(paramOpts);
+            // we have to manually copy the abortSignal over as it is not a plain object
+            opts.abortSignal = paramOpts.abortSignal;
+
+            if (accessToken) {
+                if (this.opts.useAuthorizationHeader) {
+                    if (!opts.headers) {
+                        opts.headers = {};
+                    }
+                    if (!opts.headers.Authorization) {
+                        opts.headers.Authorization = `Bearer ${accessToken}`;
+                    }
+                    if (queryParams.access_token) {
+                        delete queryParams.access_token;
+                    }
+                } else if (!queryParams.access_token) {
+                    queryParams.access_token = accessToken;
+                }
+            }
+
+            return this.request<T>(method, path, queryParams, body, opts);
+        }, paramOpts.inhibitLogoutEmit);
     }
 
-    // Wrapper around public method authedRequest to allow for tracking retry attempt counts
-    private async doAuthedRequest<T>(
-        attempt: number,
-        method: Method,
-        path: string,
-        queryParams: QueryDict,
-        body?: Body,
-        paramOpts: IRequestOpts = {},
-    ): Promise<T> {
-        // avoid mutating paramOpts so they can be used on retry
-        const opts = deepCopy(paramOpts);
-        // we have to manually copy the abortSignal over as it is not a plain object
-        opts.abortSignal = paramOpts.abortSignal;
-
-        // Take a snapshot of the current token state before we start the request so we can reference it if we error
-        const requestSnapshot = await this.tokenManager.prepareForRequest();
-        if (requestSnapshot.accessToken) {
-            if (this.opts.useAuthorizationHeader) {
-                if (!opts.headers) {
-                    opts.headers = {};
-                }
-                if (!opts.headers.Authorization) {
-                    opts.headers.Authorization = `Bearer ${requestSnapshot.accessToken}`;
-                }
-                if (queryParams.access_token) {
-                    delete queryParams.access_token;
-                }
-            } else if (!queryParams.access_token) {
-                queryParams.access_token = requestSnapshot.accessToken;
-            }
+    /**
+     * Perform an authorised `fetch` to an arbitrary URL, returning the raw {@link Response}.
+     *
+     * This is a wrapper over standard `fetch`, that injects the `Authorization: Bearer` header and
+     * handles token refresh.
+     *
+     * If the response is a 401 with a Matrix `M_UNKNOWN_TOKEN` error, the token is refreshed and the
+     * request is retried. If token refresh fails, a {@link HttpApiEvent.SessionLoggedOut} is emitted.
+     *
+     * **NOTE:** This function will send the authentication token to any endpoint specified, so extreme
+     * care must be taken.
+     *     *
+     * @returns The response, regardless of status code.
+     * @throws if `init.headers` contains an `Authorization` header.
+     * @throws if the request could not be made, as `fetch` does.
+     * @throws {@link TokenRefreshError} if the access token had expired and refreshing it failed in a way
+     * which does not indicate that the session is invalid.
+     */
+    public async authedFetch(resource: URL | string, init: RequestInit = {}): Promise<Response> {
+        if (new Headers(init.headers).has("Authorization")) {
+            throw new Error("Invalid call to `authedFetch` sets an `Authorization` header: use `fetch` instead");
         }
 
+        const urlForLogs = sanitizeUrlForLogs(resource);
+        const method = init.method ?? Method.Get; // We assume the default here so the logs look good.
+        // A stream can only be read once, so we have no way of sending it again in a retry.
+        const canRetry = !(init.body instanceof ReadableStream);
+
+        let unknownTokenError: MatrixError | undefined;
+        let unknownTokenResponse: Response | undefined;
+
         try {
-            const response = await this.request<T>(method, path, queryParams, body, opts);
+            return await this.withTokenRefresh(async (accessToken) => {
+                const headers = new Headers(init.headers);
+                if (accessToken) {
+                    headers.set("Authorization", `Bearer ${accessToken}`);
+                }
+
+                const signals = [this.abortController.signal];
+                if (init.signal) {
+                    signals.push(init.signal);
+                }
+
+                this.opts.logger?.debug(`FetchHttpApi: --> ${method} ${urlForLogs}`);
+                const start = Date.now();
+                let res: Response;
+                try {
+                    // We use `AbortSignal.any` rather than `anySignal`, as the signal needs to remain
+                    // connected for as long as the caller is reading the response body.
+                    res = await this.fetch(resource, { ...init, headers, signal: AbortSignal.any(signals) });
+                } catch (e) {
+                    this.opts.logger?.debug(`FetchHttpApi: <-- ${method} ${urlForLogs} [${Date.now() - start}ms ${e}]`);
+                    throw e;
+                }
+                this.opts.logger?.debug(
+                    `FetchHttpApi: <-- ${method} ${urlForLogs} [${Date.now() - start}ms ${res.status}]`,
+                );
+
+                if (canRetry) {
+                    // Throwing the error has `withTokenRefresh` refresh the token and call us again.
+                    unknownTokenError = await getUnknownTokenError(res);
+                    if (unknownTokenError) {
+                        unknownTokenResponse = res;
+                        throw unknownTokenError;
+                    }
+                }
+                return res;
+            });
+        } catch (e) {
+            if (unknownTokenResponse && e === unknownTokenError) {
+                // The token could not be refreshed as the session is no longer valid, which the caller
+                // can see for themselves from the response.
+                return unknownTokenResponse;
+            }
+            throw e;
+        }
+    }
+
+    /**
+     * Perform an authenticated request, ensuring that the access token is fresh before it is made, and
+     * refreshing the token and retrying the request if it fails with `M_UNKNOWN_TOKEN`.
+     *
+     * Emits {@link HttpApiEvent.SessionLoggedOut} and {@link HttpApiEvent.NoConsent} as appropriate.
+     *
+     * @param request - performs the request using the given access token, and rejects with a
+     *     {@link MatrixError} if the homeserver returns an error. May be called more than once.
+     * @param inhibitLogoutEmit - if true, {@link HttpApiEvent.SessionLoggedOut} will not be emitted.
+     * @param attempt - the number of attempts made so far, including this one. Used to back off between
+     *     token refresh attempts.
+     * @returns the result of `request`.
+     */
+    protected async withTokenRefresh<T>(
+        request: (accessToken: string | undefined) => Promise<T>,
+        inhibitLogoutEmit?: boolean,
+        attempt = 1,
+    ): Promise<T> {
+        // Take a snapshot of the current token state before we start the request so we can reference it if we error
+        const requestSnapshot = await this.tokenManager.prepareForRequest();
+
+        try {
+            const response = await request(requestSnapshot.accessToken);
             return response;
         } catch (error) {
             if (!(error instanceof MatrixError)) {
@@ -185,13 +277,13 @@ export class FetchHttpApi<O extends IHttpOpts> {
                 const outcome = await this.tokenManager.handleUnknownToken(requestSnapshot, attempt);
                 if (outcome === TokenRefreshOutcome.Success) {
                     // if we got a new token retry the request
-                    return this.doAuthedRequest(attempt + 1, method, path, queryParams, body, paramOpts);
+                    return this.withTokenRefresh(request, inhibitLogoutEmit, attempt + 1);
                 }
                 if (outcome === TokenRefreshOutcome.Failure) {
                     throw new TokenRefreshError(error);
                 }
 
-                if (!opts?.inhibitLogoutEmit) {
+                if (!inhibitLogoutEmit) {
                     this.eventEmitter.emit(HttpApiEvent.SessionLoggedOut, error);
                 }
             } else if (error.errcode == "M_CONSENT_NOT_GIVEN") {
@@ -296,47 +388,50 @@ export class FetchHttpApi<O extends IHttpOpts> {
         // when there is no Authorization header.
         const cacheMode = "Authorization" in headers ? undefined : "no-cache";
 
-        let res: Response;
-        const start = Date.now();
+        // Keep abort listeners attached until the response body has been read.
         try {
-            res = await this.fetch(url, {
-                signal,
-                method,
-                body: data,
-                headers,
-                mode: "cors",
-                redirect: "follow",
-                referrer: "",
-                referrerPolicy: "no-referrer",
-                cache: cacheMode,
-                credentials: "omit", // we send credentials via headers
-                keepalive: keepAlive,
-                priority: opts.priority,
-            });
+            let res: Response;
+            const start = Date.now();
+            try {
+                res = await this.fetch(url, {
+                    signal,
+                    method,
+                    body: data,
+                    headers,
+                    mode: "cors",
+                    redirect: "follow",
+                    referrer: "",
+                    referrerPolicy: "no-referrer",
+                    cache: cacheMode,
+                    credentials: "omit", // we send credentials via headers
+                    keepalive: keepAlive,
+                    priority: opts.priority,
+                });
 
-            this.opts.logger?.debug(
-                `FetchHttpApi: <-- ${method} ${urlForLogs} [${Date.now() - start}ms ${res.status}]`,
-            );
-        } catch (e) {
-            this.opts.logger?.debug(`FetchHttpApi: <-- ${method} ${urlForLogs} [${Date.now() - start}ms ${e}]`);
-            if ((<Error>e).name === "AbortError") {
-                throw e;
+                this.opts.logger?.debug(
+                    `FetchHttpApi: <-- ${method} ${urlForLogs} [${Date.now() - start}ms ${res.status}]`,
+                );
+            } catch (e) {
+                this.opts.logger?.debug(`FetchHttpApi: <-- ${method} ${urlForLogs} [${Date.now() - start}ms ${e}]`);
+                if ((<Error>e).name === "AbortError") {
+                    throw e;
+                }
+                throw new ConnectionError("fetch failed", <Error>e);
             }
-            throw new ConnectionError("fetch failed", <Error>e);
+
+            if (!res.ok) {
+                throw parseErrorResponse(res, await res.text());
+            }
+
+            if (opts.rawResponseBody) {
+                return (await res.blob()) as T;
+            } else if (jsonResponse) {
+                return await res.json();
+            } else {
+                return (await res.text()) as T;
+            }
         } finally {
             cleanup();
-        }
-
-        if (!res.ok) {
-            throw parseErrorResponse(res, await res.text());
-        }
-
-        if (opts.rawResponseBody) {
-            return (await res.blob()) as T;
-        } else if (jsonResponse) {
-            return await res.json();
-        } else {
-            return (await res.text()) as T;
         }
     }
 
@@ -362,4 +457,23 @@ export class FetchHttpApi<O extends IHttpOpts> {
 
         return url;
     }
+}
+
+/**
+ * Check whether a response is a Matrix `M_UNKNOWN_TOKEN` error, without consuming its body.
+ *
+ * @param res - the response to check
+ * @returns the error, or undefined if the response is anything else.
+ */
+async function getUnknownTokenError(res: Response): Promise<MatrixError | undefined> {
+    if (res.status !== 401) return undefined;
+
+    let error: Error;
+    try {
+        error = parseErrorResponse(res, await res.clone().text());
+    } catch {
+        // Not something we can make sense of, so not a Matrix error.
+        return undefined;
+    }
+    return error instanceof MatrixError && error.errcode === "M_UNKNOWN_TOKEN" ? error : undefined;
 }

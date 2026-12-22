@@ -19,11 +19,13 @@ import type { IContent } from "../../models/event.ts";
 /**
  * Whether the content of an `m.rtc.member` or `m.call.member` event represents a left membership.
  *
- * Leaving a slot is expressed by emptying the event's content, so nothing is left beyond the slot the
- * membership applied to and the MSC4354 sticky key.
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143).
  */
 export function isLeftMembershipContent(content: IContent): boolean {
-    return Object.keys(content).every((key) => key === "slot_id" || key === "msc4354_sticky_key");
+    // `m.rtc.member` events set `membership` to `leave` when leaving.
+    if (content.member?.membership === "leave") return true;
+    // Legacy `org.matrix.msc3401.call.member` state events empty the content entirely when leaving.
+    return Object.keys(content).length === 0;
 }
 
 /**

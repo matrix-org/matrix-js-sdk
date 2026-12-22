@@ -32,12 +32,16 @@ export interface EncryptionKeyEntry {
 }
 
 /**
- * The mxID, deviceId and membership timestamp of a RTC session participant.
+ * Information on a participant.
+ *
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
 export type ParticipantDeviceInfo = {
     userId: string;
     deviceId: string;
     membershipTs: number;
+    isStickyMembership?: boolean;
 };
 
 /**
@@ -70,25 +74,92 @@ export interface EncryptionKeysEventContent {
 }
 
 /**
- * THe content of a to-device event that contains encryption keys.
+ * The content of an `m.rtc.encryption_key` to-device event.
+ *
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
-export interface EncryptionKeysToDeviceEventContent {
-    keys: { index: number; key: string };
+export interface RTCEncryptionKeyToDeviceEventContent {
+    /** The ID of the room that the slot is located in. */
+    room_id: string;
+    /** The `member.id` value of the sender's `m.rtc.member` event. */
+    member_id: string;
+    /** The key material. */
+    media_key: RTCEncryptionKeyMediaKey;
     member: {
-        id: string;
-        // TODO Remove that it is claimed, need to get the sealed sender from decryption info
-        // Or add some validation on it based on the encryption info
+        /**
+         * The device ID the sender claims to have sent their membership event from.
+         *
+         * Not part of the MSC but still required for now because the widget API does not expose encryption
+         * metadata. Therefore, it would be impossible to determine the sending device otherwise.
+         *
+         * This can only be resolved once Element Call stops relying on widgets. See
+         * https://github.com/element-hq/element-call/issues/4468 for further details.
+         */
         claimed_device_id: string;
     };
-    room_id: string;
-    session: {
-        application: string;
-        call_id: string;
-        scope: string;
-    };
-    // Why is this needed?
-    sent_ts?: number;
 }
+
+/**
+ * The content of an `io.element.call.encryption_keys` to-device event.
+ *
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
+ */
+export interface EncryptionKeysToDeviceEventContent {
+    /** The ID of the room that the slot is located in. */
+    room_id: string;
+    /**
+     * The `member.id` value of the sender's `m.rtc.member` event.
+     *
+     * Optional for backwards compatibility.
+     */
+    member_id?: string;
+    /**
+     * The key material.
+     *
+     * Optional for backwards compatibility.
+     */
+    media_key?: RTCEncryptionKeyMediaKey;
+    /**
+     * The key material in its deprecated format.
+     *
+     * @deprecated Use `media_key` instead unless you need backwards compatibility with older SDK versions.
+     */
+    keys?: RTCEncryptionKeyMediaKey;
+    member: {
+        /**
+         * The `member.id` value of the sender's `m.rtc.member` event.
+         *
+         * @deprecated Use `member_id` instead unless you need backwards compatibility with older SDK versions.
+         */
+        id?: string;
+        /**
+         * The device ID the sender claims to have sent their membership event from.
+         *
+         * Still required for now because the widget API does not expose encryption metadata and state events
+         * are never encrypted to begin with. Therefore, it would be impossible to determine the sending
+         * device otherwise.
+         */
+        claimed_device_id: string;
+    };
+}
+
+/**
+ * The key material shared in an `m.rtc.encryption_key` to-device event.
+ *
+ * @experimental Part of [MSC4143](https://github.com/matrix-org/matrix-spec-proposals/pull/4143),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
+ */
+export interface RTCEncryptionKeyMediaKey {
+    /**
+     * The rolling index of the key to distinguish it from other keys. The value is between 0 and 255 inclusive.
+     */
+    index: number;
+    /** The key in raw bytes encoded using unpadded base64. */
+    key: string;
+}
+
 /**
  * @deprecated Use `RTCNotificationType` instead.
  */
@@ -107,9 +178,19 @@ export type RTCNotificationType = "ring" | "notification";
 
 /**
  * Represents the intention of the call from the perspective of the sending user.
- * May be any string, although `"audio"` and `"video"` are commonly accepted values.
+ * May be any string, although `"m.audio"` and `"m.video"` are the stable values
+ * specified in MSC4196.
+ *
+ * @experimental Part of [MSC4196](https://github.com/matrix-org/matrix-spec-proposals/pull/4196),
+ * which is merged but the MatrixRTC implementation as a whole is still settling.
  */
-export type RTCCallIntent = "audio" | "video" | string;
+export type RTCCallIntent = "m.audio" | "m.video" | (string & {});
+
+/**
+ * Represents one kind of media a member's device is capable of handling.
+ * May be any string, although `"m.render_audio"` and `"m.render_video"` are commonly accepted values.
+ */
+export type RTCCallCapability = "m.render_audio" | "m.render_video" | string;
 
 /**
  * The maximum `lifetime` of an RTC notification as per MSC4075. Larger values are capped to this.
@@ -382,7 +463,7 @@ async function checkCallNotificationReceivingRules(
  */
 function* ownMembershipEvents(room: RTCNotificationValidationContext["room"], userId: string): Iterable<MatrixEvent> {
     for (const stickyEvent of room._unstable_getStickyEvents()) {
-        if (stickyEvent.getType() === EventType.RTCMembership && stickyEvent.getSender() === userId) {
+        if (stickyEvent.getType() === EventType.RTCMembershipStable && stickyEvent.getSender() === userId) {
             yield stickyEvent;
         }
     }
@@ -512,6 +593,8 @@ export type Statistics = {
         /**
          * The total age (in milliseconds) of all room events containing encryption keys that we have received.
          * We track the total age so that we can later calculate the average age of all keys received.
+         *
+         * @deprecated To-device key events no longer carry a timestamp, so this is not updated anymore and stays 0.
          */
         roomEventEncryptionKeysReceivedTotalAge: number;
     };

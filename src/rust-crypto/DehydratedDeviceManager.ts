@@ -72,6 +72,10 @@ const DEHYDRATION_INTERVAL = 7 * 24 * 60 * 60 * 1000;
 export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevicesEvents, DehydratedDevicesEventMap> {
     /** the ID of the interval for periodically replacing the dehydrated device */
     private intervalId?: ReturnType<typeof setInterval>;
+    /**
+     * The timestamp of the next scheduled dehydration.
+     */
+    private nextScheduledDehydration: Date | null = null;
 
     public constructor(
         private readonly logger: Logger,
@@ -79,12 +83,29 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         private readonly http: MatrixHttpApi<IHttpOpts & { onlyData: true }>,
         private readonly outgoingRequestProcessor: OutgoingRequestProcessor,
         private readonly secretStorage: ServerSideSecretStorage,
+        /** Push the named secret to our other verified devices. */
+        private readonly pushSecret: (name: string) => Promise<void>,
     ) {
         super();
     }
 
+    /**
+     * Run `fn` with the OlmMachine's dehydrated devices, then free them.
+     *
+     * Each handle keeps the crypto store open until it is freed, so leaving them to the garbage collector stops
+     * the store from being deleted after the client has stopped.
+     */
+    private async withDehydratedDevices<T>(fn: (devices: RustSdkCryptoJs.DehydratedDevices) => Promise<T>): Promise<T> {
+        const devices = this.olmMachine.dehydratedDevices();
+        try {
+            return await fn(devices);
+        } finally {
+            devices.free();
+        }
+    }
+
     private async cacheKey(key: RustSdkCryptoJs.DehydratedDeviceKey): Promise<void> {
-        await this.olmMachine.dehydratedDevices().saveDehydratedDeviceKey(key);
+        await this.withDehydratedDevices((devices) => devices.saveDehydratedDeviceKey(key));
         this.emit(CryptoEvent.DehydrationKeyCached);
     }
 
@@ -139,7 +160,10 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
             opts = { createNewKey: opts };
         }
 
-        if (opts.onlyIfKeyCached && !(await this.olmMachine.dehydratedDevices().getDehydratedDeviceKey())) {
+        if (
+            opts.onlyIfKeyCached &&
+            !(await this.withDehydratedDevices((devices) => devices.getDehydratedDeviceKey()))
+        ) {
             return;
         }
         this.stop();
@@ -167,9 +191,23 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
     }
 
     /**
+     * @returns `true` if the local crypto store holds the dehydration key, `false` otherwise.
+     */
+    public async isKeyCached(): Promise<boolean> {
+        return this.withDehydratedDevices(async (devices) => {
+            const cachedKey = await devices.getDehydratedDeviceKey();
+            const hasKeyCached = cachedKey !== undefined;
+            // Don't keep the key around for any longer than we need.
+            cachedKey?.free();
+            return hasKeyCached;
+        });
+    }
+
+    /**
      * Reset the dehydration key.
      *
-     * Creates a new key and stores it in secret storage.
+     * Creates a new key, stores it in secret storage, and pushes it to our
+     * other verified devices.
      *
      * @returns The newly-generated key.
      */
@@ -178,6 +216,14 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         await this.secretStorage.store(SECRET_STORAGE_NAME, key.toBase64());
         // Also cache it in the rust SDK's crypto store.
         await this.cacheKey(key);
+
+        // The key is already saved, so a failed push must not fail the reset.
+        // Other devices can still fetch the key from secret storage.
+        try {
+            await this.pushSecret(SECRET_STORAGE_NAME);
+        } catch (e) {
+            this.logger.warn("dehydration: Error pushing key to other devices:", e);
+        }
         return key;
     }
 
@@ -189,7 +235,7 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
      * @returns the key, if available, or `null` if no key is available
      */
     private async getKey(create: boolean): Promise<RustSdkCryptoJs.DehydratedDeviceKey | null> {
-        const cachedKey = await this.olmMachine.dehydratedDevices().getDehydratedDeviceKey();
+        const cachedKey = await this.withDehydratedDevices((devices) => devices.getDehydratedDeviceKey());
         if (cachedKey) return cachedKey;
         const keyB64 = await this.secretStorage.get(SECRET_STORAGE_NAME);
         if (keyB64 === undefined) {
@@ -251,13 +297,13 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         this.logger.info("dehydration: dehydrated device found");
         this.emit(CryptoEvent.RehydrationStarted);
 
-        const rehydratedDevice = await this.olmMachine
-            .dehydratedDevices()
-            .rehydrate(
+        const rehydratedDevice = await this.withDehydratedDevices((devices) =>
+            devices.rehydrate(
                 key,
                 new RustSdkCryptoJs.DeviceId(dehydratedDeviceResp.device_id),
                 JSON.stringify(dehydratedDeviceResp.device_data),
-            );
+            ),
+        );
 
         this.logger.info("dehydration: device rehydrated");
 
@@ -268,27 +314,32 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
             $device_id: dehydratedDeviceResp.device_id,
         });
 
-        do {
-            const eventResp: DehydratedDeviceEventsResp = await this.http.authedRequest<DehydratedDeviceEventsResp>(
-                Method.Get,
-                path,
-                nextBatch ? { from: nextBatch } : undefined,
-                undefined,
-                {
-                    prefix: UnstablePrefix,
-                },
-            );
+        try {
+            do {
+                const eventResp: DehydratedDeviceEventsResp = await this.http.authedRequest<DehydratedDeviceEventsResp>(
+                    Method.Get,
+                    path,
+                    nextBatch ? { from: nextBatch } : undefined,
+                    undefined,
+                    {
+                        prefix: UnstablePrefix,
+                    },
+                );
 
-            toDeviceCount += eventResp.events.length;
-            nextBatch = eventResp.next_batch;
+                toDeviceCount += eventResp.events.length;
+                nextBatch = eventResp.next_batch;
 
-            if (eventResp.events.length > 0) {
-                const roomKeyInfos = await rehydratedDevice.receiveEvents(JSON.stringify(eventResp.events));
-                roomKeyCount += roomKeyInfos.length;
+                if (eventResp.events.length > 0) {
+                    const roomKeyInfos = await rehydratedDevice.receiveEvents(JSON.stringify(eventResp.events));
+                    roomKeyCount += roomKeyInfos.length;
 
-                this.emit(CryptoEvent.RehydrationProgress, roomKeyCount, toDeviceCount);
-            }
-        } while (nextBatch !== undefined);
+                    this.emit(CryptoEvent.RehydrationProgress, roomKeyCount, toDeviceCount);
+                }
+            } while (nextBatch !== undefined);
+        } finally {
+            // Like the dehydrated devices handle, this keeps the crypto store open until freed
+            rehydratedDevice.free();
+        }
 
         this.logger.info(`dehydration: received ${roomKeyCount} room keys from ${toDeviceCount} to-device events`);
         this.emit(CryptoEvent.RehydrationCompleted);
@@ -304,9 +355,15 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
     public async createAndUploadDehydratedDevice(): Promise<void> {
         const key = (await this.getKey(true))!;
 
-        const dehydratedDevice = await this.olmMachine.dehydratedDevices().create();
+        const dehydratedDevice = await this.withDehydratedDevices((devices) => devices.create());
         this.emit(CryptoEvent.DehydratedDeviceCreated);
-        const request = await dehydratedDevice.keysForUpload("Dehydrated device", key);
+        let request: RustSdkCryptoJs.PutDehydratedDeviceRequest;
+        try {
+            request = await dehydratedDevice.keysForUpload("Dehydrated device", key);
+        } finally {
+            // Like the dehydrated devices handle, this keeps the crypto store open until freed
+            dehydratedDevice.free();
+        }
 
         await this.outgoingRequestProcessor.makeOutgoingRequest(request);
         this.emit(CryptoEvent.DehydratedDeviceUploaded);
@@ -323,11 +380,21 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
 
         await this.createAndUploadDehydratedDevice();
         this.intervalId = setInterval(() => {
+            this.nextScheduledDehydration = new Date(Date.now() + DEHYDRATION_INTERVAL);
             this.createAndUploadDehydratedDevice().catch((error) => {
                 this.emit(CryptoEvent.DehydratedDeviceRotationError, error.message);
                 this.logger.error("Error creating dehydrated device:", error);
             });
         }, DEHYDRATION_INTERVAL);
+        this.nextScheduledDehydration = new Date(Date.now() + DEHYDRATION_INTERVAL);
+    }
+
+    /**
+     * @returns The timestamp of the next scheduled dehydration, or `null` if no
+     * dehydration has been scheduled.
+     */
+    public getNextScheduledDehydration(): Date | null {
+        return this.nextScheduledDehydration;
     }
 
     /**
@@ -339,6 +406,7 @@ export class DehydratedDeviceManager extends TypedEventEmitter<DehydratedDevices
         if (this.intervalId) {
             clearInterval(this.intervalId);
             this.intervalId = undefined;
+            this.nextScheduledDehydration = null;
         }
     }
 

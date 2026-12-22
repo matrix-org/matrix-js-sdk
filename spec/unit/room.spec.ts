@@ -3300,9 +3300,24 @@ describe("Room", function () {
             expect(thread.replyToEvent!.getId()).toBe(threadRoot.getId());
         });
 
-        it("should add event to thread without server side support", async () => {
+        it("should add event to thread without server side support, using the stable relation type", async () => {
             room.client.supportsThreads = () => true;
             Thread.setServerSideSupport(FeatureSupport.None);
+            expect(THREAD_RELATION_TYPE.name).toBe("m.thread");
+
+            const threadRoot = mkMessage();
+            const threadResponse1 = mkThreadResponse(threadRoot);
+            threadResponse1.getContent()["m.relates_to"]!.rel_type = "m.thread";
+
+            const thread = room.createThread(threadRoot.getId()!, threadRoot, [threadResponse1], false);
+
+            expect(thread.events).toContain(threadResponse1);
+        });
+
+        it("should add event to thread with only unstable server side support, using the unstable relation type", async () => {
+            room.client.supportsThreads = () => true;
+            Thread.setServerSideSupport(FeatureSupport.Experimental);
+            expect(THREAD_RELATION_TYPE.name).toBe("io.element.thread");
 
             const threadRoot = mkMessage();
             const threadResponse1 = mkThreadResponse(threadRoot);
@@ -3313,8 +3328,14 @@ describe("Room", function () {
             expect(thread.events).toContain(threadResponse1);
         });
 
+        it("stops using the unstable relation type once the server supports the stable one", () => {
+            Thread.setServerSideSupport(FeatureSupport.Experimental);
+            Thread.setServerSideSupport(FeatureSupport.Stable);
+            expect(THREAD_RELATION_TYPE.name).toBe("m.thread");
+        });
+
         afterAll(() => {
-            // Clear the latch created by `Thread.setServerSideSupport(FeatureSupport.None);`
+            // Clear the latch created by `Thread.setServerSideSupport(FeatureSupport.Experimental);`
             FILTER_RELATED_BY_SENDERS.setPreferUnstable(false);
             FILTER_RELATED_BY_REL_TYPES.setPreferUnstable(false);
             THREAD_RELATION_TYPE.setPreferUnstable(false);
@@ -3888,17 +3909,46 @@ describe("Room", function () {
         const room = new Room(roomId, client, userA, {
             pendingEventOrdering: PendingEventOrdering.Detached,
         });
-        await emitPromise(room, RoomEvent.LocalEchoUpdated);
-        await emitPromise(client, MatrixEventEvent.Decrypted);
-        await emitPromise(room, RoomEvent.LocalEchoUpdated);
+        await vi.waitFor(() => expect(room.getPendingEvents()).toHaveLength(2));
         const pendingEvents = room.getPendingEvents();
-        expect(pendingEvents).toHaveLength(2);
         expect(pendingEvents[1].isDecryptionFailure()).toBeFalsy();
         expect(pendingEvents[1].isBeingDecrypted()).toBeFalsy();
         expect(pendingEvents[1].isEncrypted()).toBeTruthy();
         for (const ev of pendingEvents) {
             expect(room.getPendingEvent(ev.getId()!)).toBe(ev);
         }
+    });
+
+    it("should load pending events from the store in their original order, even if some need decrypting", async () => {
+        const client = new TestClient(userA).client;
+        client["cryptoBackend"] = {
+            decryptEvent: vi.fn().mockResolvedValue({ clearEvent: { body: "enc" } }),
+        } as unknown as CryptoBackend;
+        client.store.getPendingEvents = vi.fn(async (roomId) => [
+            {
+                event_id: "~1",
+                type: "m.room.encrypted",
+                content: { body: "1" },
+                sender: userA,
+                room_id: roomId,
+                origin_server_ts: 1,
+                txn_id: "txn1",
+            },
+            {
+                event_id: "~2",
+                type: "m.room.message",
+                content: { body: "2" },
+                sender: userA,
+                room_id: roomId,
+                origin_server_ts: 2,
+                txn_id: "txn2",
+            },
+        ]);
+        const room = new Room(roomId, client, userA, {
+            pendingEventOrdering: PendingEventOrdering.Detached,
+        });
+        await vi.waitFor(() => expect(room.getPendingEvents()).toHaveLength(2));
+        expect(room.getPendingEvents().map((ev) => ev.getId())).toEqual(["~1", "~2"]);
     });
 
     describe("getBlacklistUnverifiedDevices", () => {
@@ -4080,8 +4130,8 @@ describe("Room", function () {
         function roomCreateEvent(newRoomId: string, predecessorRoomId: string | null): MatrixEvent {
             const content: {
                 ["m.federate"]: boolean;
-                "room_version": string;
-                "predecessor": { event_id: string; room_id: string } | undefined;
+                room_version: string;
+                predecessor: { event_id: string; room_id: string } | undefined;
             } = {
                 "predecessor": undefined,
                 "m.federate": true,
@@ -4389,6 +4439,113 @@ describe("Room", function () {
             expect(filteredEvents).toHaveLength(1);
             expect(filteredEvents[0].getContent().body).toEqual("ev2");
         });
+
+        describe("includeThreadedEvents", () => {
+            const mkFilesFilter = (filterId: string) =>
+                Filter.fromJson(room.client.getUserId(), filterId, {
+                    room: { timeline: { contains_url: true, types: [EventType.RoomMessage] } },
+                });
+
+            const fileContent = (body: string) => ({ msgtype: "m.file", body, url: `mxc://server/${body}` });
+
+            const mkFile = (body: string) =>
+                utils.mkEvent(
+                    { event: true, type: EventType.RoomMessage, user: userA, room: roomId, content: fileContent(body) },
+                    room.client,
+                );
+
+            const mkThreadFile = (root: MatrixEvent, body: string) =>
+                utils.mkEvent(
+                    {
+                        event: true,
+                        type: EventType.RoomMessage,
+                        user: userA,
+                        room: roomId,
+                        content: {
+                            ...fileContent(body),
+                            "m.relates_to": { event_id: root.getId()!, rel_type: THREAD_RELATION_TYPE.name },
+                        },
+                    },
+                    room.client,
+                );
+
+            const bodies = (timelineSet: EventTimelineSet) =>
+                timelineSet
+                    .getLiveTimeline()
+                    .getEvents()
+                    .map((ev) => ev.getContent().body);
+
+            beforeEach(() => {
+                room.client.supportsThreads = () => true;
+            });
+
+            it("should add live thread events to a timeline set which includes threaded events", async () => {
+                const filesSet = room.getOrCreateFilteredTimelineSet(mkFilesFilter("files"), {
+                    includeThreadedEvents: true,
+                });
+                const mainFilesSet = room.getOrCreateFilteredTimelineSet(mkFilesFilter("main-files"));
+
+                const root = mkFile("root");
+                await room.addLiveEvents(
+                    [root, mkThreadFile(root, "thread-file"), mkThreadResponse(root), mkFile("main-file")],
+                    { addToState: false },
+                );
+
+                // the thread response without a file is filtered out
+                expect(bodies(filesSet)).toEqual(["root", "thread-file", "main-file"]);
+                expect(bodies(mainFilesSet)).toEqual(["root", "main-file"]);
+                // the thread still gets its events
+                expect(room.getThread(root.getId()!)?.events.map((ev) => ev.getContent().body)).toContain(
+                    "thread-file",
+                );
+            });
+
+            it("should not prepopulate a timeline set which includes threaded events", async () => {
+                await room.addLiveEvents([mkFile("main-file")], { addToState: false });
+                room.getLiveTimeline().setPaginationToken("live_token", Direction.Forward);
+
+                const filesSet = room.getOrCreateFilteredTimelineSet(mkFilesFilter("files"), {
+                    prepopulateTimeline: true,
+                    includeThreadedEvents: true,
+                });
+
+                expect(bodies(filesSet)).toEqual([]);
+                // paginates backwards from the live end of the room, so that thread events are not missed
+                expect(filesSet.getLiveTimeline().getPaginationToken(Direction.Backward)).toEqual("live_token");
+            });
+
+            it.each([PendingEventOrdering.Detached, PendingEventOrdering.Chronological])(
+                "should add the remote echo of our own thread event (%s pending event ordering)",
+                async (pendingEventOrdering) => {
+                    room = new Room(roomId, room.client, userA, { pendingEventOrdering });
+                    const filesSet = room.getOrCreateFilteredTimelineSet(mkFilesFilter("files"), {
+                        includeThreadedEvents: true,
+                    });
+                    const mainFilesSet = room.getOrCreateFilteredTimelineSet(mkFilesFilter("main-files"));
+
+                    const root = mkFile("root");
+                    await room.addLiveEvents([root], { addToState: false });
+
+                    const txnId = "txn1";
+                    const remoteEvent = mkThreadFile(root, "thread-file");
+                    const localEvent = new MatrixEvent({
+                        ...remoteEvent.event,
+                        event_id: "~" + roomId + ":" + txnId,
+                    });
+                    localEvent.setTxnId(txnId);
+                    localEvent.setStatus(EventStatus.SENDING);
+                    room.addPendingEvent(localEvent, txnId);
+                    room.updatePendingEvent(localEvent, EventStatus.SENT, remoteEvent.getId());
+
+                    remoteEvent.event.unsigned = { transaction_id: txnId };
+                    await room.addLiveEvents([remoteEvent], { addToState: false });
+
+                    expect(bodies(filesSet)).toEqual(["root", "thread-file"]);
+                    expect(filesSet.findEventById(remoteEvent.getId()!)).toBe(localEvent);
+                    expect(bodies(mainFilesSet)).toEqual(["root"]);
+                },
+            );
+        });
     });
 
     it("saves and retrieves the bump stamp", () => {
@@ -4465,6 +4622,37 @@ describe("Room", function () {
             await room.addLiveEvents([threadRoot], { addToState: false });
             room.processThreadedEvents([threadResponse1], false);
             expect(room.getThreads()).toHaveLength(0);
+        });
+    });
+
+    describe("_unstable_addStickyEvents", () => {
+        it("should decrypt encrypted sticky events so that they can be indexed", async () => {
+            const crypto = {
+                decryptEvent: vi.fn().mockResolvedValue({
+                    clearEvent: { type: "org.example.any_type", content: { msc4354_sticky_key: "foobar" } },
+                }),
+            } as unknown as CryptoBackend;
+            const client = getMockClientWithEventEmitter({
+                decryptEventIfNeeded: vi.fn((event: MatrixEvent) => event.attemptDecryption(crypto)),
+            });
+            const room = new Room(roomId, client, userA);
+            // Timeline events are mapped without decryption, so nothing else would decrypt this event.
+            const event = new MatrixEvent({
+                event_id: "$encrypted",
+                room_id: roomId,
+                type: "m.room.encrypted",
+                content: { ciphertext: "secrets" },
+                msc4354_sticky: { duration_ms: 15000 },
+                sender: userB,
+                origin_server_ts: Date.now(),
+                unsigned: {},
+            });
+
+            room._unstable_addStickyEvents([event]);
+
+            expect(client.decryptEventIfNeeded).toHaveBeenCalledWith(event);
+            await event.getDecryptionPromise();
+            expect(room._unstable_getKeyedStickyEvent(userB, "org.example.any_type", "foobar")).toBe(event);
         });
     });
 });

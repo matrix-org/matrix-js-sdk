@@ -16,16 +16,7 @@ limitations under the License.
 
 import debug from "debug";
 import * as RustSdkCryptoJs from "@matrix-org/matrix-sdk-crypto-wasm";
-import {
-    BaseMigrationData,
-    KeysQueryRequest,
-    Migration,
-    OlmMachine,
-    type OtherUserIdentity,
-    type PickledInboundGroupSession,
-    type PickledSession,
-    StoreHandle,
-} from "@matrix-org/matrix-sdk-crypto-wasm";
+import { KeysQueryRequest, OlmMachine, type OtherUserIdentity, StoreHandle } from "@matrix-org/matrix-sdk-crypto-wasm";
 import { type Mocked } from "vitest";
 import fetchMock from "@fetch-mock/vitest";
 import { type CallLog } from "fetch-mock";
@@ -34,11 +25,11 @@ import { RustCrypto } from "../../../src/rust-crypto/rust-crypto";
 import { initRustCrypto } from "../../../src/rust-crypto";
 import {
     type AccountDataEvents,
+    ClientStoppedError,
     DebugLogger,
     type Device,
     DeviceVerification,
     type EmptyObject,
-    encodeBase64,
     type HttpApiEvent,
     type HttpApiEventHandlerMap,
     type IHttpOpts,
@@ -46,7 +37,6 @@ import {
     type MatrixClient,
     MatrixEvent,
     MatrixHttpApi,
-    MemoryCryptoStore,
     TypedEventEmitter,
     MatrixError,
 } from "../../../src";
@@ -68,8 +58,10 @@ import {
     EventShieldReason,
     type ImportRoomKeysOpts,
     type KeyBackupCheck,
+    type KeyBackupInfo,
     type NewKeyBackupInfo,
     type VerificationRequest,
+    type X509SignFnOptions,
 } from "../../../src/crypto-api";
 import * as testData from "../../test-utils/crypto-test-data";
 import { E2EKeyReceiver } from "../../test-utils/E2EKeyReceiver";
@@ -77,8 +69,6 @@ import { E2EKeyResponder } from "../../test-utils/E2EKeyResponder";
 import { OutgoingRequestsManager } from "../../../src/rust-crypto/OutgoingRequestsManager";
 import { ClientEvent, type ClientEventHandlerMap } from "../../../src/client";
 import { type Curve25519AuthData } from "../../../src/crypto-api/keybackup";
-import encryptAESSecretStorageItem from "../../../src/utils/encryptAESSecretStorageItem.ts";
-import { type CryptoStore, type SecretStorePrivateKeys } from "../../../src/crypto/store/base";
 import { CryptoEvent } from "../../../src/crypto-api/index.ts";
 import { RustBackupManager } from "../../../src/rust-crypto/backup.ts";
 
@@ -100,8 +90,10 @@ describe("initRustCrypto", () => {
         return {
             registerRoomKeyUpdatedCallback: vi.fn(),
             registerUserIdentityUpdatedCallback: vi.fn(),
+            close: vi.fn(),
             getSecretsFromInbox: vi.fn().mockResolvedValue([]),
             deleteSecretsFromInbox: vi.fn(),
+            saveBackupDecryptionKey: vi.fn(),
             registerReceiveSecretCallback: vi.fn(),
             registerDevicesUpdatedCallback: vi.fn(),
             registerRoomKeysWithheldCallback: vi.fn(),
@@ -156,7 +148,8 @@ describe("initRustCrypto", () => {
         const storeKey = new Uint8Array(32);
         const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
         const caCertsPem = "MY_PEM etc...";
-        const x509Signer = async (item: Uint8Array) => {
+        const x509Signer = async (item: Uint8Array, opts: X509SignFnOptions) => {
+            opts.certMatchesUserId("@alice:localhost", "");
             return {
                 signature_bytes: item,
                 certificate_chain: "CHAIN",
@@ -188,9 +181,14 @@ describe("initRustCrypto", () => {
             mockStore,
             logger,
             caCertsPem,
-            x509Signer,
+            expect.anything(),
             x509Validity,
         );
+
+        // The sign function is wrapped, to add a X509SignFnOptions param
+        const wrappedSignFn = vi.mocked(OlmMachine.initFromStore).mock.calls[0][5];
+        const signResult = await wrappedSignFn!(new Uint8Array(5));
+        expect(signResult.certificate_chain).toEqual("CHAIN");
     });
 
     it("suppresses the storePassphrase and storeKey if storePrefix is unset", async () => {
@@ -244,6 +242,73 @@ describe("initRustCrypto", () => {
         });
 
         expect(testOlmMachine.getSecretsFromInbox).toHaveBeenCalledWith("m.megolm_backup.v1");
+    });
+
+    function makeRustCrypto(olm: Mocked<OlmMachine>, secretStorage = {} as ServerSideSecretStorage): RustCrypto {
+        return new RustCrypto(
+            new DebugLogger(debug("test")),
+            olm,
+            makeMatrixHttpApi(),
+            TEST_USER,
+            TEST_DEVICE_ID,
+            secretStorage,
+            {},
+        );
+    }
+
+    it("should leave backup secrets in inbox and skip inbox reads after stop", async () => {
+        fetchMock.getOnce("path:/_matrix/client/v3/room_keys/version", {
+            status: 404,
+            body: { errcode: "M_NOT_FOUND" },
+        });
+        const olm = makeTestOlmMachine();
+        olm.getSecretsFromInbox.mockResolvedValue(new Set([testData.BACKUP_DECRYPTION_KEY_BASE64, "other"]));
+        const crypto = makeRustCrypto(olm);
+        await crypto.checkKeyBackupAndEnable();
+
+        const res = Promise.withResolvers<KeyBackupInfo>();
+        const requested = Promise.withResolvers<void>();
+        fetchMock.get("path:/_matrix/client/v3/room_keys/version", () => {
+            requested.resolve();
+            return res.promise;
+        });
+
+        const check = crypto.checkSecrets("m.megolm_backup.v1");
+        await requested.promise;
+        crypto.stop();
+        res.resolve(testData.SIGNED_BACKUP_DATA);
+        await expect(check).rejects.toBeInstanceOf(ClientStoppedError);
+        await expect(crypto.checkSecrets("m.megolm_backup.v1")).rejects.toBeInstanceOf(ClientStoppedError);
+
+        expect(olm.getSecretsFromInbox).toHaveBeenCalledTimes(1);
+        expect(olm.saveBackupDecryptionKey).not.toHaveBeenCalled();
+        expect(olm.deleteSecretsFromInbox).not.toHaveBeenCalled();
+        expect(fetchMock.callHistory.calls("path:/_matrix/client/v3/room_keys/version")).toHaveLength(2);
+    });
+
+    it("should abort disableKeyStorage without destructive calls if stopped during backup check", async () => {
+        const res = Promise.withResolvers<KeyBackupInfo>();
+        const requested = Promise.withResolvers<void>();
+        fetchMock.get("path:/_matrix/client/v3/room_keys/version", () => {
+            requested.resolve();
+            return res.promise;
+        });
+        fetchMock.delete("express:/_matrix/client/v3/room_keys/version/:version", {});
+        const secretStorage = {
+            store: vi.fn().mockResolvedValue(undefined),
+            getDefaultKeyId: vi.fn().mockResolvedValue("key1"),
+            setDefaultKeyId: vi.fn().mockResolvedValue(undefined),
+        } as unknown as ServerSideSecretStorage;
+        const crypto = makeRustCrypto(makeTestOlmMachine(), secretStorage);
+        await requested.promise;
+
+        const disable = crypto.disableKeyStorage();
+        crypto.stop();
+        res.resolve(testData.SIGNED_BACKUP_DATA);
+
+        await expect(disable).rejects.toBeInstanceOf(ClientStoppedError);
+        expect(fetchMock.callHistory.calls("express:/_matrix/client/v3/room_keys/version/:version")).toHaveLength(0);
+        expect(secretStorage.store).not.toHaveBeenCalled();
     });
 
     it("should initialize without waiting for pending room key bundles", async () => {
@@ -318,287 +383,6 @@ describe("initRustCrypto", () => {
             } else {
                 // Initialisation may have thrown before returning a RustCrypto instance.
                 olmMachine?.close();
-            }
-        }
-    });
-
-    describe("libolm migration", () => {
-        let mockStore: RustSdkCryptoJs.StoreHandle;
-
-        beforeEach(() => {
-            // Stub out a bunch of stuff in the Rust library
-            mockStore = { free: vi.fn() } as unknown as StoreHandle;
-            vi.spyOn(StoreHandle, "open").mockResolvedValue(mockStore);
-
-            vi.spyOn(Migration, "migrateBaseData").mockResolvedValue(undefined);
-            vi.spyOn(Migration, "migrateOlmSessions").mockResolvedValue(undefined);
-            vi.spyOn(Migration, "migrateMegolmSessions").mockResolvedValue(undefined);
-
-            const testOlmMachine = makeTestOlmMachine();
-            testOlmMachine.trackedUsers.mockResolvedValue(new Set([]));
-            vi.spyOn(OlmMachine, "initFromStore").mockResolvedValue(testOlmMachine);
-        });
-
-        it("migrates data from a legacy crypto store", async () => {
-            const PICKLE_KEY = "pickle1234";
-            const legacyStore = new MemoryCryptoStore();
-
-            // Populate the legacy store with some test data
-            const storeSecretKey = (type: string, key: string) =>
-                encryptAndStoreSecretKey(type, new TextEncoder().encode(key), PICKLE_KEY, legacyStore);
-
-            legacyStore.storeAccount({}, "not a real account");
-            await storeSecretKey("m.megolm_backup.v1", "backup key");
-            await storeSecretKey("master", "master key");
-            await storeSecretKey("self_signing", "ssk");
-            await storeSecretKey("user_signing", "usk");
-            const nDevices = 6;
-            const nSessionsPerDevice = 10;
-            createSessions(legacyStore, nDevices, nSessionsPerDevice);
-            createMegolmSessions(legacyStore, nDevices, nSessionsPerDevice);
-            await legacyStore.markSessionsNeedingBackup([{ senderKey: pad43("device5"), sessionId: "session5" }]);
-
-            fetchMock.get("path:/_matrix/client/v3/room_keys/version", {
-                auth_data: {
-                    public_key: "backup_key_public",
-                },
-                version: "45",
-                algorithm: "m.megolm_backup.v1.curve25519-aes-sha2",
-            });
-            // The cached key should be valid for the backup
-            const mockBackupDecryptionKey: any = {
-                megolmV1PublicKey: {
-                    publicKeyBase64: "backup_key_public",
-                },
-            };
-            vi.spyOn(RustSdkCryptoJs.BackupDecryptionKey, "fromBase64").mockReturnValue(mockBackupDecryptionKey);
-
-            function legacyMigrationProgressListener(progress: number, total: number): void {
-                // console.log(`migrated ${progress} of ${total}`);
-            }
-
-            const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
-            await initRustCrypto({
-                logger,
-                http: makeMatrixHttpApi(),
-                userId: TEST_USER,
-                deviceId: TEST_DEVICE_ID,
-                secretStorage: {} as ServerSideSecretStorage,
-                cryptoCallbacks: {},
-                storePrefix: "storePrefix",
-                storePassphrase: "storePassphrase",
-                legacyCryptoStore: legacyStore,
-                legacyPickleKey: PICKLE_KEY,
-                legacyMigrationProgressListener,
-            });
-
-            // Check that the migration functions were correctly called
-            expect(Migration.migrateBaseData).toHaveBeenCalledWith(
-                expect.any(BaseMigrationData),
-                new Uint8Array(Buffer.from(PICKLE_KEY)),
-                mockStore,
-                logger,
-            );
-            const data = vi.mocked(Migration.migrateBaseData).mock.calls[0][0];
-            expect(data.pickledAccount).toEqual("not a real account");
-            expect(data.userId!.toString()).toEqual(TEST_USER);
-            expect(data.deviceId!.toString()).toEqual(TEST_DEVICE_ID);
-            expect(atob(data.backupRecoveryKey!)).toEqual("backup key");
-            expect(data.backupVersion).toEqual("45");
-            expect(atob(data.privateCrossSigningMasterKey!)).toEqual("master key");
-            expect(atob(data.privateCrossSigningUserSigningKey!)).toEqual("usk");
-            expect(atob(data.privateCrossSigningSelfSigningKey!)).toEqual("ssk");
-
-            expect(Migration.migrateOlmSessions).toHaveBeenCalledTimes(2);
-            expect(Migration.migrateOlmSessions).toHaveBeenCalledWith(
-                expect.any(Array),
-                new Uint8Array(Buffer.from(PICKLE_KEY)),
-                mockStore,
-                logger,
-            );
-            // First call should have 50 entries; second should have 10
-            const sessions1: PickledSession[] = vi.mocked(Migration.migrateOlmSessions).mock.calls[0][0];
-            expect(sessions1.length).toEqual(50);
-            const sessions2: PickledSession[] = vi.mocked(Migration.migrateOlmSessions).mock.calls[1][0];
-            expect(sessions2.length).toEqual(10);
-            const sessions = [...sessions1, ...sessions2];
-            for (let i = 0; i < nDevices; i++) {
-                for (let j = 0; j < nSessionsPerDevice; j++) {
-                    const session = sessions[i * nSessionsPerDevice + j];
-                    expect(session.senderKey).toEqual(`device${i}`);
-                    expect(session.pickle).toEqual(`session${i}.${j}`);
-                    expect(session.creationTime).toEqual(new Date(1000));
-                    expect(session.lastUseTime).toEqual(new Date(1000));
-                }
-            }
-
-            expect(Migration.migrateMegolmSessions).toHaveBeenCalledTimes(2);
-            expect(Migration.migrateMegolmSessions).toHaveBeenCalledWith(
-                expect.any(Array),
-                new Uint8Array(Buffer.from(PICKLE_KEY)),
-                mockStore,
-                logger,
-            );
-            // First call should have 50 entries; second should have 10
-            const megolmSessions1: PickledInboundGroupSession[] = vi.mocked(Migration.migrateMegolmSessions).mock
-                .calls[0][0];
-            expect(megolmSessions1.length).toEqual(50);
-            const megolmSessions2: PickledInboundGroupSession[] = vi.mocked(Migration.migrateMegolmSessions).mock
-                .calls[1][0];
-            expect(megolmSessions2.length).toEqual(10);
-            const megolmSessions = [...megolmSessions1, ...megolmSessions2];
-            for (let i = 0; i < nDevices; i++) {
-                for (let j = 0; j < nSessionsPerDevice; j++) {
-                    const session = megolmSessions[i * nSessionsPerDevice + j];
-                    expect(session.senderKey).toEqual(pad43(`device${i}`));
-                    expect(session.pickle).toEqual("sessionPickle");
-                    expect(session.roomId!.toString()).toEqual("!room:id");
-                    expect(session.senderSigningKey).toEqual("sender_signing_key");
-
-                    // only one of the sessions needs backing up
-                    expect(session.backedUp).toEqual(i !== 5 || j !== 5);
-                }
-            }
-        }, 10000);
-
-        it("migrates data from a legacy crypto store when secret are not encrypted", async () => {
-            const PICKLE_KEY = "pickle1234";
-            const legacyStore = new MemoryCryptoStore();
-
-            // It's possible for old sessions to directly store the secrets as raw UInt8Array,
-            // so we need to support that in the migration code.
-            // See https://github.com/matrix-org/matrix-js-sdk/commit/c81f11df0afd4d0da3b088892745ae2f8ba1c4a7
-            async function storeSecretKeyInClear(type: string, key: Uint8Array, store: CryptoStore) {
-                // @ts-ignore The API to store raw UInt8Array does not exist anymore, so we need that for this test.
-                store.privateKeys[type as keyof SecretStorePrivateKeys] = key;
-            }
-
-            // Populate the legacy store with some test data
-            const storeSecretKey = (type: string, key: string) =>
-                storeSecretKeyInClear(type, new TextEncoder().encode(key), legacyStore);
-
-            legacyStore.storeAccount({}, "not a real account");
-            await storeSecretKey("master", "master key");
-            await storeSecretKey("self_signing", "ssk");
-            await storeSecretKey("user_signing", "usk");
-
-            fetchMock.get("path:/_matrix/client/v3/room_keys/version", 404);
-
-            function legacyMigrationProgressListener(progress: number, total: number): void {
-                // console.log(`migrated ${progress} of ${total}`);
-            }
-
-            await initRustCrypto({
-                logger: new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto")),
-                http: makeMatrixHttpApi(),
-                userId: TEST_USER,
-                deviceId: TEST_DEVICE_ID,
-                secretStorage: {} as ServerSideSecretStorage,
-                cryptoCallbacks: {},
-                storePrefix: "storePrefix",
-                storePassphrase: "storePassphrase",
-                legacyCryptoStore: legacyStore,
-                legacyPickleKey: PICKLE_KEY,
-                legacyMigrationProgressListener,
-            });
-
-            const data = vi.mocked(Migration.migrateBaseData).mock.calls[0][0];
-            expect(data.pickledAccount).toEqual("not a real account");
-            expect(data.userId!.toString()).toEqual(TEST_USER);
-            expect(data.deviceId!.toString()).toEqual(TEST_DEVICE_ID);
-            expect(atob(data.privateCrossSigningMasterKey!)).toEqual("master key");
-            expect(atob(data.privateCrossSigningUserSigningKey!)).toEqual("usk");
-            expect(atob(data.privateCrossSigningSelfSigningKey!)).toEqual("ssk");
-        });
-
-        it("handles megolm sessions with no `keysClaimed`", async () => {
-            const legacyStore = new MemoryCryptoStore();
-            legacyStore.storeAccount({}, "not a real account");
-
-            legacyStore.storeEndToEndInboundGroupSession(
-                pad43(`device1`),
-                `session1`,
-                {
-                    forwardingCurve25519KeyChain: [],
-                    room_id: "!room:id",
-                    session: "sessionPickle",
-                },
-                undefined,
-            );
-
-            const PICKLE_KEY = "pickle1234";
-            const logger = new DebugLogger(debug("matrix-js-sdk:test:initRustCrypto"));
-            await initRustCrypto({
-                logger,
-                http: makeMatrixHttpApi(),
-                userId: TEST_USER,
-                deviceId: TEST_DEVICE_ID,
-                secretStorage: {} as ServerSideSecretStorage,
-                cryptoCallbacks: {},
-                storePrefix: "storePrefix",
-                storePassphrase: "storePassphrase",
-                legacyCryptoStore: legacyStore,
-                legacyPickleKey: PICKLE_KEY,
-            });
-
-            expect(Migration.migrateMegolmSessions).toHaveBeenCalledTimes(1);
-            expect(Migration.migrateMegolmSessions).toHaveBeenCalledWith(
-                expect.any(Array),
-                new Uint8Array(Buffer.from(PICKLE_KEY)),
-                mockStore,
-                logger,
-            );
-            const megolmSessions: PickledInboundGroupSession[] = vi.mocked(Migration.migrateMegolmSessions).mock
-                .calls[0][0];
-            expect(megolmSessions.length).toEqual(1);
-            const session = megolmSessions[0];
-            expect(session.senderKey).toEqual(pad43(`device1`));
-            expect(session.pickle).toEqual("sessionPickle");
-            expect(session.roomId!.toString()).toEqual("!room:id");
-            expect(session.senderSigningKey).toBe(undefined);
-        }, 10000);
-
-        async function encryptAndStoreSecretKey(
-            type: string,
-            key: Uint8Array,
-            pickleKey: string,
-            store: MemoryCryptoStore,
-        ) {
-            const encryptedKey = await encryptAESSecretStorageItem(encodeBase64(key), Buffer.from(pickleKey), type);
-            store.storeSecretStorePrivateKey(undefined, type as keyof SecretStorePrivateKeys, encryptedKey);
-        }
-
-        /** Create a bunch of fake Olm sessions and stash them in the DB. */
-        function createSessions(store: MemoryCryptoStore, nDevices: number, nSessionsPerDevice: number) {
-            for (let i = 0; i < nDevices; i++) {
-                for (let j = 0; j < nSessionsPerDevice; j++) {
-                    const sessionData = {
-                        deviceKey: `device${i}`,
-                        sessionId: `session${j}`,
-                        session: `session${i}.${j}`,
-                        lastReceivedMessageTs: 1000,
-                    };
-                    store.storeEndToEndSession(`device${i}`, `session${j}`, sessionData, undefined);
-                }
-            }
-        }
-
-        /** Create a bunch of fake Megolm sessions and stash them in the DB. */
-        function createMegolmSessions(store: MemoryCryptoStore, nDevices: number, nSessionsPerDevice: number) {
-            for (let i = 0; i < nDevices; i++) {
-                for (let j = 0; j < nSessionsPerDevice; j++) {
-                    store.storeEndToEndInboundGroupSession(
-                        pad43(`device${i}`),
-                        `session${j}`,
-                        {
-                            forwardingCurve25519KeyChain: [],
-                            keysClaimed: { ed25519: "sender_signing_key" },
-                            room_id: "!room:id",
-                            session: "sessionPickle",
-                        },
-                        undefined,
-                    );
-                }
             }
         }
     });
@@ -1469,38 +1253,44 @@ describe("RustCrypto", () => {
         });
     });
 
+    /** Returns the test device as `rustCrypto` sees it. */
+    async function getTestDevice(rustCrypto: RustCrypto): Promise<Device> {
+        const devices = await rustCrypto.getUserDeviceInfo([testData.TEST_USER_ID]);
+        return devices.get(testData.TEST_USER_ID)!.get(testData.TEST_DEVICE_ID)!;
+    }
+
+    /** Makes a RustCrypto that has downloaded the keys of the test device, still unverified. */
+    async function makeTestRustCryptoWithTestDevice(): Promise<RustCrypto> {
+        const rustCrypto = await makeTestRustCrypto(
+            new MatrixHttpApi(new TypedEventEmitter<HttpApiEvent, HttpApiEventHandlerMap>(), {
+                baseUrl: "http://server/",
+                prefix: "",
+                onlyData: true,
+            }),
+            testData.TEST_USER_ID,
+        );
+
+        fetchMock.post("path:/_matrix/client/v3/keys/upload", { one_time_key_counts: {} });
+        fetchMock.post("path:/_matrix/client/v3/keys/query", {
+            device_keys: {
+                [testData.TEST_USER_ID]: {
+                    [testData.TEST_DEVICE_ID]: testData.SIGNED_TEST_DEVICE_DATA,
+                },
+            },
+        });
+        // call onSyncCompleted to kick off the outgoingRequestLoop and download the device list.
+        rustCrypto.onSyncCompleted({});
+
+        // before the call, the device should be unverified.
+        expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Unverified);
+        return rustCrypto;
+    }
+
     describe("setDeviceVerified", () => {
         let rustCrypto: RustCrypto;
 
-        async function getTestDevice(): Promise<Device> {
-            const devices = await rustCrypto.getUserDeviceInfo([testData.TEST_USER_ID]);
-            return devices.get(testData.TEST_USER_ID)!.get(testData.TEST_DEVICE_ID)!;
-        }
-
         beforeEach(async () => {
-            rustCrypto = await makeTestRustCrypto(
-                new MatrixHttpApi(new TypedEventEmitter<HttpApiEvent, HttpApiEventHandlerMap>(), {
-                    baseUrl: "http://server/",
-                    prefix: "",
-                    onlyData: true,
-                }),
-                testData.TEST_USER_ID,
-            );
-
-            fetchMock.post("path:/_matrix/client/v3/keys/upload", { one_time_key_counts: {} });
-            fetchMock.post("path:/_matrix/client/v3/keys/query", {
-                device_keys: {
-                    [testData.TEST_USER_ID]: {
-                        [testData.TEST_DEVICE_ID]: testData.SIGNED_TEST_DEVICE_DATA,
-                    },
-                },
-            });
-            // call onSyncCompleted to kick off the outgoingRequestLoop and download the device list.
-            rustCrypto.onSyncCompleted({});
-
-            // before the call, the device should be unverified.
-            const device = await getTestDevice();
-            expect(device.verified).toEqual(DeviceVerification.Unverified);
+            rustCrypto = await makeTestRustCryptoWithTestDevice();
         });
 
         it("should throw an error for an unknown device", async () => {
@@ -1511,15 +1301,54 @@ describe("RustCrypto", () => {
             await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
 
             // and confirm that the device is now verified
-            expect((await getTestDevice()).verified).toEqual(DeviceVerification.Verified);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Verified);
         });
 
         it("should mark a verified device as unverified", async () => {
             await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
-            expect((await getTestDevice()).verified).toEqual(DeviceVerification.Verified);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Verified);
 
             await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID, false);
-            expect((await getTestDevice()).verified).toEqual(DeviceVerification.Unverified);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Unverified);
+        });
+    });
+
+    describe("setDeviceBlocked", () => {
+        let rustCrypto: RustCrypto;
+
+        beforeEach(async () => {
+            rustCrypto = await makeTestRustCryptoWithTestDevice();
+        });
+
+        it("should throw an error for an unknown device", async () => {
+            await expect(rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, "xxy")).rejects.toThrow("Unknown device");
+        });
+
+        it("should block a device, and report it in the verification status", async () => {
+            await rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Blocked);
+            const status = await rustCrypto.getDeviceVerificationStatus(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            expect(status?.blocked).toBe(true);
+            expect(status?.isVerified()).toBe(false);
+        });
+
+        it("should unblock a blocked device", async () => {
+            await rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            await rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, testData.TEST_DEVICE_ID, false);
+
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Unverified);
+            const status = await rustCrypto.getDeviceVerificationStatus(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            expect(status?.blocked).toBe(false);
+        });
+
+        it("should be replaced by setDeviceVerified, and replace it", async () => {
+            await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            await rustCrypto.setDeviceBlocked(testData.TEST_USER_ID, testData.TEST_DEVICE_ID);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Blocked);
+
+            await rustCrypto.setDeviceVerified(testData.TEST_USER_ID, testData.TEST_DEVICE_ID, false);
+            expect((await getTestDevice(rustCrypto)).verified).toEqual(DeviceVerification.Unverified);
         });
     });
 
@@ -1547,6 +1376,7 @@ describe("RustCrypto", () => {
                 free: vi.fn(),
                 isCrossSigningTrusted: vi.fn().mockReturnValue(false),
                 isLocallyTrusted: vi.fn().mockReturnValue(false),
+                isBlacklisted: vi.fn().mockReturnValue(false),
                 isCrossSignedByOwner: vi.fn().mockReturnValue(false),
             } as unknown as RustSdkCryptoJs.Device);
             const res = await rustCrypto.getDeviceVerificationStatus("@user:domain", "device");
@@ -2342,6 +2172,33 @@ describe("RustCrypto", () => {
                 // ... and we should create a new dehydration key.
                 expect(await secretStorage.get("org.matrix.msc3814")).not.toEqual(origDehydrationKey);
             });
+
+            it("should push the dehydration key to verified devices when it is reset", async () => {
+                const pushSpy = vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockResolvedValue();
+
+                await rustCrypto.startDehydration({ createNewKey: true });
+
+                expect(pushSpy).toHaveBeenCalledExactlyOnceWith("org.matrix.msc3814");
+            });
+
+            it("should not push the dehydration key if it is unchanged", async () => {
+                await setUpInitialDehydratedDevice();
+                const pushSpy = vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockResolvedValue();
+
+                await rustCrypto.startDehydration();
+
+                expect(pushSpy).not.toHaveBeenCalled();
+            });
+
+            it("should still reset the dehydration key if pushing it fails", async () => {
+                const origDehydrationKey = await setUpInitialDehydratedDevice();
+                vi.spyOn(rustCrypto, "pushSecretToVerifiedDevices").mockRejectedValue(new Error("claim failed"));
+
+                await rustCrypto.startDehydration({ createNewKey: true });
+
+                expect(putDehydratedDeviceMock).toHaveBeenCalled();
+                expect(await secretStorage.get("org.matrix.msc3814")).not.toEqual(origDehydrationKey);
+            });
         });
 
         it("should handle errors when deleting a dehydrated device", async () => {
@@ -2607,6 +2464,32 @@ describe("RustCrypto", () => {
             expect(authUploadDeviceSigningKeys).toHaveBeenCalledWith(expect.any(Function));
             // The dehydrated device was deleted
             expect(dehydratedDeviceIsDeleted).toBeTruthy();
+        });
+
+        it("should leave backup, 4S and cross-signing alone if the authentication fails", async () => {
+            fetchMock.get("path:/_matrix/client/v3/room_keys/version", testData.SIGNED_BACKUP_DATA);
+            vi.spyOn(RustBackupManager.prototype, "isKeyBackupTrusted").mockResolvedValue({
+                trusted: true,
+                matchesDecryptionKey: true,
+            });
+
+            const rustCrypto = await makeTestRustCrypto(makeMatrixHttpApi(), undefined, undefined, secretStorage);
+            await waitFor(async () => expect(await rustCrypto.getActiveSessionBackupVersion()).not.toBeNull());
+
+            const authUploadDeviceSigningKeys = vi.fn().mockRejectedValue(new Error("auth cancelled"));
+            await expect(rustCrypto.resetEncryption(authUploadDeviceSigningKeys)).rejects.toThrow("auth cancelled");
+
+            // We deliberately haven't mocked any DELETE routes, so any attempts to delete backups, etc.
+            // would already have failed the test. The backup should therefore still be active.
+            expect(await rustCrypto.getActiveSessionBackupVersion()).toEqual(testData.SIGNED_BACKUP_DATA.version);
+
+            // Same with 4S.
+            expect(secretStorage.store).not.toHaveBeenCalled();
+            expect(secretStorage.setDefaultKeyId).not.toHaveBeenCalled();
+
+            // And the new cross-signing keys should not have been stored
+            const status = await rustCrypto["olmMachine"].crossSigningStatus();
+            expect(status.hasMaster).toBe(false);
         });
     });
 
@@ -2918,9 +2801,4 @@ class DummyAccountDataClient
         );
         return {};
     }
-}
-
-/** Pad a string to 43 characters long */
-function pad43(x: string): string {
-    return x + ".".repeat(43 - x.length);
 }

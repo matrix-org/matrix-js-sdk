@@ -19,11 +19,40 @@ import { type WidgetApiResponseError } from "matrix-widget-api";
 import { TypedEventEmitter } from "../models/typed-event-emitter.ts";
 import { type IKeyTransport, KeyTransportEvents, type KeyTransportEventsHandlerMap } from "./IKeyTransport.ts";
 import { type Logger, logger as rootLogger } from "../logger.ts";
-import { type EncryptionKeysToDeviceEventContent, type ParticipantDeviceInfo, type Statistics } from "./types.ts";
+import {
+    type EncryptionKeysToDeviceEventContent,
+    type ParticipantDeviceInfo,
+    type RTCEncryptionKeyMediaKey,
+    type RTCEncryptionKeyToDeviceEventContent,
+    type Statistics,
+} from "./types.ts";
 import { ClientEvent, type MatrixClient } from "../client.ts";
 import type { MatrixEvent } from "../models/event.ts";
 import { EventType } from "../@types/event.ts";
 import { type CallMembershipIdentityParts } from "./EncryptionManager.ts";
+
+/**
+ * The information extracted from a validated key event.
+ */
+interface ReceivedKey {
+    mediaKey: RTCEncryptionKeyMediaKey;
+    memberId?: string;
+    deviceId: string;
+}
+
+/** A device that a key event is sent to. */
+interface ToDeviceTarget {
+    userId: string;
+    deviceId: string;
+}
+
+/** Returns the given value as a media key if it is a valid one, otherwise `undefined`. */
+function parseMediaKey(mediaKey: unknown): RTCEncryptionKeyMediaKey | undefined {
+    if (typeof mediaKey !== "object" || mediaKey === null) return undefined;
+    const { key, index } = mediaKey as Partial<RTCEncryptionKeyMediaKey>;
+    if (typeof key !== "string" || key === "" || typeof index !== "number") return undefined;
+    return mediaKey as RTCEncryptionKeyMediaKey;
+}
 
 export class NotSupportedError extends Error {
     public constructor(message?: string) {
@@ -66,88 +95,110 @@ export class ToDeviceKeyTransport
         this.client.off(ClientEvent.ToDeviceEvent, this.onToDeviceEvent);
     }
 
+    /**
+     * Sends the key to the given members, excluding ourselves.
+     *
+     * Members that use sticky events receive the stable {@link EventType.RTCEncryptionKey} event. Members that
+     * use state events receive the legacy {@link EventType.CallEncryptionKeysPrefix} event.
+     */
     public async sendKey(keyBase64Encoded: string, index: number, members: ParticipantDeviceInfo[]): Promise<void> {
-        const content: EncryptionKeysToDeviceEventContent = {
-            keys: {
-                index: index,
-                key: keyBase64Encoded,
-            },
+        const mediaKey: RTCEncryptionKeyMediaKey = {
+            index: index,
+            key: keyBase64Encoded,
+        };
+        const stableContent: RTCEncryptionKeyToDeviceEventContent = {
             room_id: this.roomId,
+            member_id: this.membership.memberId,
+            media_key: mediaKey,
             member: {
                 claimed_device_id: this.membership.deviceId,
+            },
+        };
+        const legacyContent: EncryptionKeysToDeviceEventContent = {
+            room_id: this.roomId,
+            member_id: this.membership.memberId,
+            media_key: mediaKey,
+            // Deprecated but still sent for backwards compatibility.
+            keys: mediaKey,
+            member: {
+                claimed_device_id: this.membership.deviceId,
+                // Deprecated but still sent for backwards compatibility.
                 id: this.membership.memberId,
             },
-            session: {
-                call_id: "",
-                application: "m.call",
-                scope: "m.room",
-            },
-            sent_ts: Date.now(),
         };
 
-        const targets = members
-            .map((member) => {
-                return {
-                    userId: member.userId,
-                    deviceId: member.deviceId,
-                };
-            })
+        const stableTargets: ToDeviceTarget[] = [];
+        const legacyTargets: ToDeviceTarget[] = [];
+        for (const member of members) {
             // filter out me
-            .filter(
-                (member) => !(member.userId == this.membership.userId && member.deviceId == this.membership.deviceId),
-            );
-
-        if (targets.length > 0) {
-            await this.client
-                .encryptAndSendToDevice(EventType.CallEncryptionKeysPrefix, targets, content)
-                .catch((error: WidgetApiResponseError) => {
-                    const msg: string = error.message;
-                    // This is not ideal. We would want to have a custom error type for unsupported actions.
-                    // This is not part of the widget API spec. Since as of now there are only two implementations:
-                    // Rust SDK + JS-SDK, and the JS-SDK does support to-device sending, we can assume that
-                    // this is a widget driver issue error message.
-                    if (
-                        (msg.includes("unknown variant") && msg.includes("send_to_device")) ||
-                        msg.includes("not supported")
-                    ) {
-                        throw new NotSupportedError("The widget driver does not support to-device encryption");
-                    }
-                });
-            this.statistics.counters.roomEventEncryptionKeysSent += 1;
-        } else {
-            this.logger.warn("No targets found for sending key");
+            if (member.userId == this.membership.userId && member.deviceId == this.membership.deviceId) continue;
+            const target = { userId: member.userId, deviceId: member.deviceId };
+            if (member.isStickyMembership) {
+                stableTargets.push(target);
+            } else {
+                legacyTargets.push(target);
+            }
         }
+
+        if (stableTargets.length === 0 && legacyTargets.length === 0) {
+            this.logger.warn("No targets found for sending key");
+            return;
+        }
+
+        const sends: Promise<void>[] = [];
+        if (legacyTargets.length > 0) {
+            sends.push(this.encryptAndSendToDevice(EventType.CallEncryptionKeysPrefix, legacyTargets, legacyContent));
+        }
+        if (stableTargets.length > 0) {
+            sends.push(this.encryptAndSendToDevice(EventType.RTCEncryptionKey, stableTargets, stableContent));
+        }
+        await Promise.all(sends);
+        this.statistics.counters.roomEventEncryptionKeysSent += 1;
     }
 
-    private receiveCallKeyEvent(fromUser: string, content: EncryptionKeysToDeviceEventContent): void {
+    private async encryptAndSendToDevice(
+        eventType: EventType.CallEncryptionKeysPrefix | EventType.RTCEncryptionKey,
+        targets: ToDeviceTarget[],
+        content: RTCEncryptionKeyToDeviceEventContent | EncryptionKeysToDeviceEventContent,
+    ): Promise<void> {
+        await this.client.encryptAndSendToDevice(eventType, targets, content).catch((error: WidgetApiResponseError) => {
+            const msg: string = error.message;
+            // This is not ideal. We would want to have a custom error type for unsupported actions.
+            // This is not part of the widget API spec. Since as of now there are only two implementations:
+            // Rust SDK + JS-SDK, and the JS-SDK does support to-device sending, we can assume that
+            // this is a widget driver issue error message.
+            //
+            // This can only be resolved once Element Call stops relying on widgets. See
+            // https://github.com/element-hq/element-call/issues/4468 for further details.
+            if ((msg.includes("unknown variant") && msg.includes("send_to_device")) || msg.includes("not supported")) {
+                throw new NotSupportedError("The widget driver does not support to-device encryption");
+            }
+            this.logger.warn(`Failed to send ${eventType} to ${targets.length} target(s): ${msg}`);
+        });
+    }
+
+    private receiveCallKeyEvent(fromUser: string, { mediaKey, memberId, deviceId }: ReceivedKey): void {
         // The event has already been validated at this point.
 
         this.statistics.counters.roomEventEncryptionKeysReceived += 1;
-
-        // What is this, and why is it needed?
-        // Also to device events do not have an origin server ts
-        const now = Date.now();
-        const age = now - (typeof content.sent_ts === "number" ? content.sent_ts : now);
-        this.statistics.totals.roomEventEncryptionKeysReceivedTotalAge += age;
-
-        const hardcodedMemberIdAlternative = `${fromUser}:${content.member.claimed_device_id}`;
 
         this.emit(
             KeyTransportEvents.ReceivedKeys,
             // TODO userId this is claimed information, deviceId is claimed information
             {
                 userId: fromUser,
-                deviceId: content.member.claimed_device_id,
-                memberId: content.member.id ?? hardcodedMemberIdAlternative,
+                deviceId,
+                memberId: memberId ?? `${fromUser}:${deviceId}`,
             },
-            content.keys.key,
-            content.keys.index,
-            now,
+            mediaKey.key,
+            mediaKey.index,
+            Date.now(),
         );
     }
 
     private onToDeviceEvent = (event: MatrixEvent): void => {
-        if (event.getType() !== EventType.CallEncryptionKeysPrefix) {
+        const eventType = event.getType();
+        if (eventType !== EventType.RTCEncryptionKey && eventType !== EventType.CallEncryptionKeysPrefix) {
             // Ignore this is not a call encryption event
             return;
         }
@@ -160,16 +211,18 @@ export class ToDeviceKeyTransport
             return;
         }
 
-        const content = this.getValidEventContent(event);
-        if (!content) return;
+        const receivedKey = this.getValidEventContent(event);
+        if (!receivedKey) return;
 
         if (!event.getSender()) return;
 
-        this.receiveCallKeyEvent(event.getSender()!, content);
+        this.receiveCallKeyEvent(event.getSender()!, receivedKey);
     };
 
-    private getValidEventContent(event: MatrixEvent): EncryptionKeysToDeviceEventContent | undefined {
-        const content = event.getContent();
+    /** Validates a received key event and extracts the key information from it. */
+    private getValidEventContent(event: MatrixEvent): ReceivedKey | undefined {
+        const isStable = event.getType() === EventType.RTCEncryptionKey;
+        const content = event.getContent<Partial<EncryptionKeysToDeviceEventContent>>();
         const roomId = content.room_id;
         if (!roomId) {
             // Invalid event
@@ -181,17 +234,32 @@ export class ToDeviceKeyTransport
             return;
         }
 
-        if (!content.keys || !content.keys.key || typeof content.keys.index !== "number") {
-            this.logger.warn("Malformed Event: Missing keys field");
+        // The stable event only carries `media_key`. For the legacy event, prefer `media_key` and fall back to
+        // the deprecated `keys` property for backwards compatibility.
+        const mediaKey = parseMediaKey(content.media_key) ?? (isStable ? undefined : parseMediaKey(content.keys));
+        if (!mediaKey) {
+            this.logger.warn("Malformed Event: Missing media key");
             return;
         }
 
-        if (!content.member || !content.member.claimed_device_id) {
+        // The stable event requires `member_id`. For the legacy event, prefer `member_id` and fall back to the
+        // deprecated `member.id` property for backwards compatibility.
+        const memberId = content.member_id ?? (isStable ? undefined : content.member?.id);
+        if (isStable && memberId === undefined) {
+            this.logger.warn("Malformed Event: Missing member id");
+            return;
+        }
+        if (memberId !== undefined && typeof memberId !== "string") {
+            this.logger.warn("Malformed Event: Invalid member id");
+            return;
+        }
+
+        const deviceId = content.member?.claimed_device_id;
+        if (!deviceId || typeof deviceId !== "string") {
             this.logger.warn("Malformed Event: Missing claimed_device_id");
             return;
         }
 
-        // TODO check for session related fields once the to-device encryption uses the new format.
-        return content as EncryptionKeysToDeviceEventContent;
+        return { mediaKey, memberId, deviceId };
     }
 }
