@@ -1544,6 +1544,7 @@ export class MatrixEvent extends TypedEventEmitter<MatrixEventEmittedEvents, Mat
         if (this.isState()) {
             return;
         }
+        // Only the original sender may edit an event.
         if (newEvent && newEvent.getSender() !== this.getSender()) {
             return;
         }

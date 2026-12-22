@@ -370,7 +370,7 @@ export class Relations extends TypedEventEmitter<RelationsEvent, EventHandlerMap
             return;
         }
 
-        // Only clear a replacement applied by this collection.
+        // A bundled edit may not be in this collection. Don't let another sender's edit clear it.
         if (!lastReplacement && targetEvent.replacingEvent() !== this.appliedReplacement) {
             return;
         }
