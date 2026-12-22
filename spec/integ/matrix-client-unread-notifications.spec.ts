@@ -16,7 +16,7 @@ limitations under the License.
 
 import "fake-indexeddb/auto";
 
-import type HttpBackend from "matrix-mock-request";
+import type HttpBackend from "../test-utils/HttpBackend";
 import {
     Category,
     ClientEvent,
@@ -191,7 +191,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.filter).toEqual("a filter id");
+                    expect(req.queryParams.filter).toEqual("a filter id");
                 })
                 .respond(200, syncData);
 

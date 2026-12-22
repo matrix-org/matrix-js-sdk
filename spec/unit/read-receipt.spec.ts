@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import MockHttpBackend from "matrix-mock-request";
+import MockHttpBackend from "../test-utils/HttpBackend";
 
 import { MAIN_ROOM_TIMELINE, ReceiptType, type WrappedReceipt } from "../../src/@types/read_receipts";
 import { MatrixClient } from "../../src/client";
@@ -42,7 +42,7 @@ describe("Read receipt", () => {
             userId: "@user:server",
             baseUrl: "https://my.home.server",
             accessToken: "my.access.token",
-            fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+            fetchFn: httpBackend.fetchFn,
         });
         client.isGuest = () => false;
         client.supportsThreads = () => true;

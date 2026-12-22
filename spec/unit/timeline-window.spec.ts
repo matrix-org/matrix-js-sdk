@@ -18,7 +18,7 @@ import { type MockedObject } from "vitest";
 
 import { type MatrixClient } from "../../src/client";
 import { EventTimelineSet } from "../../src/models/event-timeline-set";
-import { Room } from "../../src/models/room";
+import { Room, RoomEvent } from "../../src/models/room";
 import { EventTimeline } from "../../src/models/event-timeline";
 import { TimelineIndex, TimelineWindow } from "../../src/timeline-window";
 import { mkMessage } from "../test-utils/test-utils";
@@ -472,6 +472,24 @@ describe("TimelineWindow", function () {
 
             // And the unaffected one is not
             expect(idsOf(oldWindow.getEvents())).toEqual(idsOf([e5, e4, e3]));
+        });
+    });
+
+    describe("destroy", () => {
+        it("should remove the listener the constructor added to the room", function () {
+            const room = new Room(ROOM_ID, mockClient, USER_ID, { timelineSupport: true });
+            const before = room.listenerCount(RoomEvent.Timeline);
+
+            const timelineWindow = new TimelineWindow(mockClient, room.getUnfilteredTimelineSet());
+            expect(room.listenerCount(RoomEvent.Timeline)).toBe(before + 1);
+
+            timelineWindow.destroy();
+            expect(room.listenerCount(RoomEvent.Timeline)).toBe(before);
+
+            // calling it again, or on a window without a room, does nothing
+            timelineWindow.destroy();
+            expect(room.listenerCount(RoomEvent.Timeline)).toBe(before);
+            new TimelineWindow(mockClient, { room: null } as unknown as EventTimelineSet).destroy();
         });
     });
 });

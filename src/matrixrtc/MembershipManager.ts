@@ -212,7 +212,6 @@ type MembershipManagerClient = Pick<
     | "getCachedCapabilities"
     | "sendStateEvent"
     | "_unstable_sendDelayedStateEvent"
-    | "_unstable_updateDelayedEvent"
     | "_unstable_cancelScheduledDelayedEvent"
     | "_unstable_restartScheduledDelayedEvent"
     | "_unstable_sendScheduledDelayedEvent"
@@ -403,7 +402,7 @@ export class MembershipManager
      */
     public constructor(
         private readonly joinConfig: (SessionConfig & MembershipConfig) | undefined,
-        protected readonly room: Pick<Room, "roomId" | "getVersion">,
+        protected readonly room: Pick<Room, "roomId">,
         protected readonly client: MembershipManagerClient,
         public readonly slotDescription: SlotDescription,
         parentLogger?: Logger,
@@ -527,8 +526,10 @@ export class MembershipManager
             }
             case MembershipActionType.RestartDelayedEvent: {
                 if (!this.state.delayId) {
-                    // Delay id got reset. This action was used to check if the hs canceled the delayed event when the join state got sent.
-                    return createInsertActionUpdate(MembershipActionType.SendDelayedEvent);
+                    // We joined without a delayed event because the server refused it, so there is nothing to check.
+                    // Sending it again would fail the same way, but now with our membership in place, where that
+                    // failure is fatal. The action still runs right after the join, so the Connected status gets emitted.
+                    return {};
                 }
                 return this.restartDelayedEvent(this.state.delayId);
             }
@@ -1051,7 +1052,7 @@ export class MembershipManager
 
     // HELPERS
     /**
-     * this creates `${localUserId}_${localDeviceId}_${this.slotDescription.application}${this.slotDescription.id}`
+     * this creates `_${localUserId}_${localDeviceId}_${this.slotDescription.application}${this.slotDescription.id}`
      * which is not compatible with membershipID of session type member events. They have to be `${localUserId}:${localDeviceId}`
      */
     private makeMembershipStateKey(localUserId: string, localDeviceId: string): string {
@@ -1060,12 +1061,8 @@ export class MembershipManager
         const application = this.slotDescription.application;
         const needsEmptyStringRoomFix = application === "m.call" && this.slotDescription.id === "ROOM";
         const slotId = needsEmptyStringRoomFix ? "" : this.slotDescription.id;
-        const stateKey = `${localUserId}_${localDeviceId}_${application}${slotId}`;
-        if (/^org\.matrix\.msc(3757|3779)\b/.exec(this.room.getVersion())) {
-            return stateKey;
-        } else {
-            return `_${stateKey}`;
-        }
+        // Prefixed with _ as the auth rules reject state keys starting with @ unless they are exactly the sender's ID
+        return `_${localUserId}_${localDeviceId}_${application}${slotId}`;
     }
 
     /**
@@ -1435,7 +1432,7 @@ export class MembershipManager
 export class StickyEventMembershipManager extends MembershipManager {
     public constructor(
         joinConfig: (SessionConfig & MembershipConfig) | undefined,
-        room: Pick<Room, "getLiveTimeline" | "roomId" | "getVersion">,
+        room: Pick<Room, "getLiveTimeline" | "roomId">,
         private readonly clientWithSticky: MembershipManagerClient &
             Pick<MatrixClient, "_unstable_sendStickyEvent" | "_unstable_sendStickyDelayedEvent">,
         sessionDescription: SlotDescription,
@@ -1453,7 +1450,7 @@ export class StickyEventMembershipManager extends MembershipManager {
             MEMBERSHIP_STICKY_DURATION_MS,
             this.delayedLeaveEventDelayMs,
             null,
-            EventType.RTCMembership,
+            EventType.RTCMembershipStable,
             this.makeMyLeftMembership(),
         );
 
@@ -1464,8 +1461,8 @@ export class StickyEventMembershipManager extends MembershipManager {
             this.room.roomId,
             MEMBERSHIP_STICKY_DURATION_MS,
             null,
-            EventType.RTCMembership,
-            { slot_id: computeSlotId(this.slotDescription), ...myMembership, msc4354_sticky_key: this.memberId },
+            EventType.RTCMembershipStable,
+            { ...(myMembership as RtcMembershipData), msc4354_sticky_key: this.memberId },
         );
     };
 
@@ -1474,7 +1471,7 @@ export class StickyEventMembershipManager extends MembershipManager {
             this.room.roomId,
             MEMBERSHIP_STICKY_DURATION_MS,
             null,
-            EventType.RTCMembership,
+            EventType.RTCMembershipStable,
             this.makeMyLeftMembership(),
         );
 
@@ -1500,29 +1497,17 @@ export class StickyEventMembershipManager extends MembershipManager {
             application: {
                 ...this.applicationData,
                 type: this.slotDescription.application,
-                ...(this.callIntent
-                    ? {
-                          // Include both the stable and the unstable property for compatibility with older clients.
-                          "intent": this.callIntent,
-                          "m.call.intent": toUnstableCallIntent(this.callIntent),
-                      }
-                    : {}),
+                ...(this.callIntent ? { intent: this.callIntent } : {}),
                 ...(this.callCapabilities !== undefined ? { capabilities: this.callCapabilities } : {}),
             },
             slot_id: computeSlotId(this.slotDescription),
             transports: {
-                // Publish LiveKit transports under both the legacy `livekit` and the stable `m.livekit`
-                // type. Clients that only know `livekit` use the first published transport via
-                // CallMembership.getTransport.
-                published: this.publishedTransports.flatMap((t) =>
-                    isUnstableLivekitTransport(t)
-                        ? [
-                              { ...t, type: LEGACY_LIVEKIT_TRANSPORT_TYPE },
-                              { ...t, type: LIVEKIT_TRANSPORT_TYPE },
-                          ]
-                        : [t],
-                ),
-                can_subscribe: [LEGACY_LIVEKIT_TRANSPORT_TYPE, LIVEKIT_TRANSPORT_TYPE],
+                // Publish LiveKit transports under the stable `m.livekit` type only. Callers may still list the
+                // same transport under both the legacy and the stable type, so drop the duplicates this creates.
+                published: this.publishedTransports
+                    .map((t) => (isUnstableLivekitTransport(t) ? { ...t, type: LIVEKIT_TRANSPORT_TYPE } : t))
+                    .filter((t, index, all) => all.findIndex((other) => deepCompare(other, t)) === index),
+                can_subscribe: [LIVEKIT_TRANSPORT_TYPE],
             },
             member: { device_id: this.deviceId, user_id: this.userId, id: this.memberId, membership: "join" },
         };
