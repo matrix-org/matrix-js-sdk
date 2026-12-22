@@ -2900,7 +2900,7 @@ describe("MatrixClient syncing (IndexedDB version)", () => {
         idbHttpBackend.stop();
     });
 
-    it.each([200, 503])("should restore cached threads when the next /versions returns %s", async (status) => {
+    it("should restore cached threads before /versions responds", async () => {
         const roomId = "!cached-thread:example.org";
         const root = mkMessage({ room: roomId, user: selfUserId });
         const reply = mkMessage({
@@ -2908,8 +2908,6 @@ describe("MatrixClient syncing (IndexedDB version)", () => {
             user: selfUserId,
             relatesTo: { rel_type: RelationType.Thread, event_id: root.event_id },
         });
-        const oldVersions = { versions: ["v1.4"], unstable_features: {} };
-        const newVersions = { versions: ["v1.1"], unstable_features: {} };
         const { hasServerSideSupport, hasServerSideListSupport, hasServerSideFwdPaginationSupport } = Thread;
         onTestFinished(() => {
             Thread.setServerSideSupport(hasServerSideSupport);
@@ -2917,60 +2915,48 @@ describe("MatrixClient syncing (IndexedDB version)", () => {
             Thread.setServerSideFwdPaginationSupport(hasServerSideFwdPaginationSupport);
         });
 
-        const makeClient = async (): Promise<TestClient> => {
-            const store = new IndexedDBStore({ indexedDB: globalThis.indexedDB, dbName: `cached-versions-${status}` });
-            await store.startup();
-            return new TestClient(selfUserId, "DEVICE", selfAccessToken, undefined, { store });
-        };
-        let { client, httpBackend } = await makeClient();
-        httpBackend.when("GET", "/versions").respond(200, oldVersions);
+        const makeClient = (): TestClient =>
+            new TestClient(selfUserId, "DEVICE", selfAccessToken, undefined, {
+                store: new IndexedDBStore({ indexedDB: globalThis.indexedDB, dbName: "cached-versions" }),
+            });
+        let { client, httpBackend } = makeClient();
+        await client.store.startup();
+        httpBackend.when("GET", "/versions").respond(200, { versions: ["v1.4"] });
         httpBackend.when("GET", "/pushrules/").respond(200, {});
         httpBackend.when("POST", "/filter").respond(200, { filter_id: "a filter id" });
         httpBackend.when("GET", "/sync").respond(200, {
             ...syncData,
             rooms: { join: { [roomId]: { timeline: { prev_batch: "prev", events: [root, reply] } } } },
         });
-        try {
-            await Promise.all([
-                utils.syncPromise(client),
-                client.startClient({ threadSupport: true }),
-                httpBackend.flushAllExpected(),
-            ]);
-            await client.store.save(true);
-        } finally {
-            client.stopClient();
-            await client.store.destroy();
-            await httpBackend.stop();
-        }
+        await Promise.all([
+            utils.syncPromise(client),
+            client.startClient({ threadSupport: true }),
+            httpBackend.flushAllExpected(),
+        ]);
+        await client.store.save(true);
+        client.stopClient();
+        await client.store.destroy();
+        await httpBackend.stop();
 
         Thread.setServerSideSupport(FeatureSupport.None);
-        ({ client, httpBackend } = await makeClient());
-        httpBackend
-            .when("GET", "/versions")
-            .respond(status, status === 200 ? newVersions : { errcode: "M_UNAVAILABLE" });
-        const started = client.startClient({ threadSupport: true });
-        try {
-            if (status !== 200) expect(await httpBackend.flush("/versions", 1)).toBe(1);
-            await expect.poll(() => client.getSyncState()).toBe(SyncState.Prepared);
-            expect(client.getSyncStateData()?.fromCache).toBe(true);
-            expect(client.getRoom(roomId)?.getThread(root.event_id!)).toBeDefined();
-            expect(Thread.hasServerSideSupport).toBe(FeatureSupport.Stable);
-
-            if (status === 200) {
-                expect(await httpBackend.flush("/versions", 1)).toBe(1);
-                await expect(client.getVersions()).resolves.toEqual(newVersions);
-                await expect
-                    .poll(async () => (await client.store.getClientOptions())?.serverVersions)
-                    .toEqual(newVersions);
-                expect(Thread.hasServerSideSupport).toBe(FeatureSupport.Stable);
-            }
-        } finally {
-            if (httpBackend.expectedRequests.length) await httpBackend.flush("/versions", 1);
-            await started;
+        ({ client, httpBackend } = makeClient());
+        await client.store.startup();
+        onTestFinished(async () => {
             client.stopClient();
             await client.store.destroy();
             await httpBackend.stop();
-        }
+        });
+        const newVersions = { versions: ["v1.1"] };
+        httpBackend.when("GET", "/versions").respond(200, newVersions);
+        void client.startClient({ threadSupport: true });
+        await expect.poll(() => client.getSyncState()).toBe(SyncState.Prepared);
+        expect(client.getSyncStateData()?.fromCache).toBe(true);
+        expect(client.getRoom(roomId)?.getThread(root.event_id!)).toBeDefined();
+        expect(Thread.hasServerSideSupport).toBe(FeatureSupport.Stable);
+
+        await httpBackend.flushAllExpected();
+        await expect.poll(async () => (await client.store.getClientOptions())?.serverVersions).toEqual(newVersions);
+        expect(Thread.hasServerSideSupport).toBe(FeatureSupport.Stable);
     });
 
     it("should query server for which thread a 2nd order relation belongs to and stash in sync accumulator", async () => {

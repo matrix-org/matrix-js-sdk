@@ -1520,32 +1520,25 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
         this.clientOpts = opts ?? {};
         try {
-            if (!this.serverVersions) {
-                const storedOpts = await this.store.getClientOptions().catch((e) => {
-                    this.logger.warn("Can't read stored server versions", e);
-                    return undefined;
-                });
-                const storedVersions = storedOpts?.serverVersions;
-                if (storedVersions) {
-                    const canSupport = await buildFeatureSupportMap(storedVersions);
-                    if (!this.serverVersions) {
-                        this.serverVersions = storedVersions;
-                        this.canSupport = canSupport;
-                    }
-                }
+            // Restore saved rooms without waiting for the server to report its versions again.
+            const storedVersions = !this.serverVersions && (await this.store.getClientOptions())?.serverVersions;
+            const storedSupport = storedVersions && (await buildFeatureSupportMap(storedVersions));
+            if (storedVersions && storedSupport && !this.serverVersions) {
+                this.serverVersions = storedVersions;
+                this.canSupport = storedSupport;
+            }
+            if (this.serverVersions) {
+                // Save the fresh response, but keep thread support fixed until the next start.
+                this.getVersions()
+                    .then(() => (this.clientRunning ? this.storeClientOptions() : undefined))
+                    .catch((e) => this.logger.warn("Failed to update the stored server versions", e));
             }
 
-            const knownVersions = this.serverVersions;
-            if (knownVersions) {
-                // Keep thread support fixed for threads created during this session.
-                void this.getVersions()
-                    .then(() => {
-                        if (this.clientRunning) return this.storeClientOptions();
-                    })
-                    .catch((e) => this.logger.warn("Can't update cached server versions", e));
-            }
-
-            const { threads, list, fwdPagination } = getThreadSupport(knownVersions ?? (await this.getVersions()));
+            // This should be done with `canSupport`
+            // TODO: https://github.com/vector-im/element-web/issues/23643
+            const { threads, list, fwdPagination } = getThreadSupport(
+                this.serverVersions ?? (await this.getVersions()),
+            );
             Thread.setServerSideSupport(threads);
             Thread.setServerSideListSupport(list);
             Thread.setServerSideFwdPaginationSupport(fwdPagination);
@@ -6628,25 +6621,22 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
 
         // We send an authenticated request as of MSC4026
-        const request = this.http
+        this.serverVersionsPromise = this.http
             .authedRequest<IServerVersions>(Method.Get, "/_matrix/client/versions", undefined, undefined, {
                 prefix: "",
             })
-            .then(async (serverVersions) => {
-                const canSupport = await buildFeatureSupportMap(serverVersions);
-                if (this.serverVersionsPromise === request) {
-                    this.serverVersions = serverVersions;
-                    this.canSupport = canSupport;
-                }
-                return serverVersions;
-            })
             .catch((e) => {
                 // Need to unset this if it fails, otherwise we'll never retry
-                if (this.serverVersionsPromise === request) this.serverVersionsPromise = undefined;
+                this.serverVersionsPromise = undefined;
+                // but rethrow the exception to anything that was waiting
                 throw e;
             });
-        this.serverVersionsPromise = request;
-        return request;
+
+        const serverVersions = await this.serverVersionsPromise;
+        this.canSupport = await buildFeatureSupportMap(serverVersions);
+        this.serverVersions = serverVersions;
+
+        return serverVersions;
     }
 
     /**
