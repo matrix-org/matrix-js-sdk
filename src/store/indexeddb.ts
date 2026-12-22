@@ -72,7 +72,7 @@ export class IndexedDBStore extends MemoryStore {
     public _backend: IIndexedDBBackend;
 
     private startedUp = false;
-    /** The latest call to `startup()`, which operations can wait for before using the database. */
+    /** The latest call to `startup()`, which pending events wait for before they use the database. */
     private startupPromise?: Promise<void>;
     private syncTs = 0;
     // Records the last-modified-time of each user at the last point we saved
@@ -322,7 +322,7 @@ export class IndexedDBStore extends MemoryStore {
     }, "clearOutOfBandMembers");
 
     public getClientOptions = this.degradable(async (): Promise<IStoredClientOpts | undefined> => {
-        if (!(await this.isDatabaseReady())) return super.getClientOptions();
+        await this.startupPromise; // startClient may be called before startup has finished
         return this.backend.getClientOptions();
     }, "getClientOptions");
 
@@ -414,8 +414,12 @@ export class IndexedDBStore extends MemoryStore {
         }
     }
 
-    /** Waits for `startup()` if called and reports whether it succeeded. */
-    private async isDatabaseReady(): Promise<boolean> {
+    /**
+     * Whether pending events are persisted to the database, which they are once `startup()` has succeeded. If it is
+     * under way this waits for it, so that pending events are neither read before those in the database have been
+     * migrated to it, nor written to memory only to be lost.
+     */
+    private async persistsPendingEvents(): Promise<boolean> {
         if (!this.startupPromise) return false;
         try {
             await this.startupPromise;
@@ -432,7 +436,7 @@ export class IndexedDBStore extends MemoryStore {
      */
     public async getPendingEvents(roomId: string): Promise<Partial<IEvent>[]> {
         await this.pendingEventsWrites.get(roomId);
-        if (!(await this.isDatabaseReady())) return super.getPendingEvents(roomId);
+        if (!(await this.persistsPendingEvents())) return super.getPendingEvents(roomId);
 
         try {
             const stored = await this.backend.getPendingEvents(roomId);
@@ -461,7 +465,7 @@ export class IndexedDBStore extends MemoryStore {
         // order they were made.
         const write: Promise<void> = (this.pendingEventsWrites.get(roomId) ?? Promise.resolve())
             .then(async () => {
-                if (await this.isDatabaseReady()) {
+                if (await this.persistsPendingEvents()) {
                     await this.writePendingEvents(roomId, events);
                 } else {
                     await super.setPendingEvents(roomId, events);

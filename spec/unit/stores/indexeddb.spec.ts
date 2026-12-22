@@ -115,11 +115,9 @@ describe("IndexedDBStore", () => {
         const degraded = vi.fn();
         store.on("degraded", degraded);
         const startup = store.startup();
-        onTestFinished(async () => {
-            await startup.catch(() => {});
-            await store.destroy();
-        });
-        await expect(store.getClientOptions()).resolves.toEqual(options);
+        const [stored] = await Promise.all([store.getClientOptions(), startup]);
+        await store.destroy();
+        expect(stored).toEqual(options);
         expect(degraded).not.toHaveBeenCalled();
     });
 
