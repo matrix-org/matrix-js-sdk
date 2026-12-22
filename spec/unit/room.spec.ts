@@ -907,12 +907,8 @@ describe("Room", function () {
             });
 
             const currentStateBeforeRunningReset = room.currentState;
-            let currentStateUpdateEmitCount = 0;
-            room.on(RoomEvent.CurrentStateUpdated, function (room, previousCurrentState, currentState) {
-                expect(previousCurrentState).toBe(currentStateBeforeRunningReset);
-                expect(currentState).toBe(room.currentState);
-                currentStateUpdateEmitCount += 1;
-            });
+            const onCurrentStateUpdated = vi.fn();
+            room.on(RoomEvent.CurrentStateUpdated, onCurrentStateUpdated);
 
             room.resetLiveTimeline("sometoken", "someothertoken");
 
@@ -923,9 +919,8 @@ describe("Room", function () {
             expect(room.currentState).toEqual(newLiveTimeline.getState(EventTimeline.FORWARDS));
             // Make sure `RoomEvent.OldStateUpdated` was emitted
             expect(oldStateUpdateEmitCount).toEqual(1);
-            // The live state moves to the new live timeline, so `RoomEvent.CurrentStateUpdated` is not emitted
             expect(room.currentState).toBe(currentStateBeforeRunningReset);
-            expect(currentStateUpdateEmitCount).toEqual(0);
+            expect(onCurrentStateUpdated).not.toHaveBeenCalled();
         });
 
         it("should keep the live room members and their listeners", function () {
