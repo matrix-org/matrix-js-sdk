@@ -32,6 +32,31 @@ export enum UserEvent {
  */
 export type SyncUserProfile = Record<string, Json | JsonValue>;
 
+/**
+ * Cache metadata for an individual extended profile property key, stored external to the profile content.
+ */
+export interface UserProfileKeyMetadata {
+    /** Timestamp (in ms since epoch) when this property was cached or last updated. */
+    timestamp: number;
+    /** Whether this property was populated via `/sync` (MSC4429) rather than an explicit fetch. */
+    fromSync?: boolean;
+}
+
+/**
+ * Map of extended profile property keys to their cache metadata.
+ */
+export type UserProfileMetadata = Record<string, UserProfileKeyMetadata>;
+
+/**
+ * A cached user profile paired with per-key cache metadata stored externally to the profile content.
+ */
+export interface UserProfileCacheEntry {
+    /** The cached user profile properties. */
+    profile: SyncUserProfile;
+    /** Optional per-key metadata (timestamp and sync source) stored outside the profile object. */
+    metadata?: UserProfileMetadata;
+}
+
 export type UserEventHandlerMap = {
     /**
      * Fires whenever any user's display name changes.

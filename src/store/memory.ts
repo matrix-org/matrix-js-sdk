@@ -20,7 +20,12 @@ limitations under the License.
 
 import { type EventType } from "../@types/event.ts";
 import { type Room } from "../models/room.ts";
-import { type SyncUserProfile, type User } from "../models/user.ts";
+import {
+    type SyncUserProfile,
+    type User,
+    type UserProfileCacheEntry,
+    type UserProfileMetadata,
+} from "../models/user.ts";
 import { type IEvent, type MatrixEvent } from "../models/event.ts";
 import { type RoomState, RoomStateEvent } from "../models/room-state.ts";
 import { type RoomMember } from "../models/room-member.ts";
@@ -66,6 +71,7 @@ export class MemoryStore implements IStore {
     private nextToDeviceBatchId = 0;
     protected createUser?: UserCreator;
     public readonly userProfiles = new Map<string, SyncUserProfile>();
+    private readonly userProfileMetadata = new Map<string, UserProfileMetadata>();
 
     /**
      * Construct a new in-memory data store for the Matrix Client.
@@ -372,6 +378,8 @@ export class MemoryStore implements IStore {
         this.syncToken = null;
         this.filters = new MapWithDefault(() => new Map());
         this.accountData = new Map(); // type : content
+        this.userProfiles.clear();
+        this.userProfileMetadata.clear();
         return Promise.resolve();
     }
 
@@ -445,12 +453,35 @@ export class MemoryStore implements IStore {
         return this.userProfiles.get(userId);
     }
 
-    public async storeUserProfiles(userProfiles: Map<string, SyncUserProfile>): Promise<void> {
-        userProfiles.forEach((profile, userId) => this.userProfiles.set(userId, profile));
+    public async getUserProfileWithMetadata(userId: string): Promise<UserProfileCacheEntry | undefined> {
+        const profile = this.userProfiles.get(userId);
+        if (!profile) return undefined;
+        return {
+            profile,
+            metadata: this.userProfileMetadata.get(userId),
+        };
+    }
+
+    public async storeUserProfiles(
+        userProfiles: Map<string, SyncUserProfile>,
+        metadata?: Map<string, UserProfileMetadata>,
+    ): Promise<void> {
+        userProfiles.forEach((profile, userId) => {
+            this.userProfiles.set(userId, profile);
+            const entryMetadata = metadata?.get(userId);
+            if (entryMetadata !== undefined) {
+                this.userProfileMetadata.set(userId, entryMetadata);
+            } else {
+                this.userProfileMetadata.delete(userId);
+            }
+        });
     }
 
     public async removeUserProfiles(userIds: string[]): Promise<void> {
-        userIds.forEach((userId) => this.userProfiles.delete(userId));
+        userIds.forEach((userId) => {
+            this.userProfiles.delete(userId);
+            this.userProfileMetadata.delete(userId);
+        });
     }
 
     public async removeEventsFromRoom(roomId: string, eventIds: string[]): Promise<void> {
