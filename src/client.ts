@@ -1521,7 +1521,6 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             this.syncApi.stop();
         }
 
-        this.clientOpts = opts ?? {};
         try {
             // Restore saved rooms without waiting for the server to report its versions again.
             const storedVersions = !this.serverVersions && (await this.store.getClientOptions())?.serverVersions;
@@ -1531,7 +1530,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
                 this.canSupport = storedSupport;
                 this.usingStoredVersions = true;
             }
-            if (this.serverVersions) {
+            const knownVersions = this.serverVersions;
+            if (knownVersions) {
                 // Save the fresh response, but keep thread support fixed until the next start.
                 this.getVersions()
                     .then(() => (this.clientRunning ? this.storeClientOptions() : undefined))
@@ -1540,9 +1540,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
             // This should be done with `canSupport`
             // TODO: https://github.com/vector-im/element-web/issues/23643
-            const { threads, list, fwdPagination } = getThreadSupport(
-                this.serverVersions ?? (await this.getVersions()),
-            );
+            const { threads, list, fwdPagination } = getThreadSupport(knownVersions ?? (await this.getVersions()));
             Thread.setServerSideSupport(threads);
             Thread.setServerSideListSupport(list);
             Thread.setServerSideFwdPaginationSupport(fwdPagination);
@@ -1553,6 +1551,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             );
         }
 
+        this.clientOpts = opts ?? {};
         if (this.clientOpts.slidingSync) {
             this.syncApi = new SlidingSyncSdk(
                 this.clientOpts.slidingSync,

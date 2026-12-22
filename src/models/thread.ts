@@ -68,6 +68,7 @@ export function determineFeatureSupport(stable: boolean, unstable: boolean): Fea
     }
 }
 
+/** @internal */
 export function getThreadSupport({ versions, unstable_features }: IServerVersions): {
     threads: FeatureSupport;
     list: FeatureSupport;
