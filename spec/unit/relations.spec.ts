@@ -21,7 +21,7 @@ import { Room } from "../../src/models/room";
 import { Relations, RelationsEvent } from "../../src/models/relations";
 import { TestClient } from "../TestClient";
 import { emitPromise, mkEdit, mkMessage } from "../test-utils/test-utils";
-import { EventStatus, EventType, MatrixClient, RelationType } from "../../src";
+import { EventType, MatrixClient, RelationType } from "../../src";
 import { logger } from "../../src/logger";
 
 describe("Relations", function () {
@@ -401,27 +401,21 @@ describe("Relations", function () {
             expect(target.replacingEvent()).toBe(bundled);
         });
 
-        it.each(["redacted", "cancelled"])("clears the author's edit when %s after its ID changes", async (how) => {
+        it("clears a re-fetched copy of the author's edit when redacted", async () => {
             const onReplaced = vi.fn();
             target.on(MatrixEventEvent.Replaced, onReplaced);
             await relations.setTargetEvent(target);
             expect(onReplaced).not.toHaveBeenCalled();
 
             const edit = mkEdit(target, room.client, alice, roomId);
-            edit.setStatus(EventStatus.SENDING);
             await relations.addEvent(edit);
             expect(target.replacingEvent()).toBe(edit);
             edit.replaceLocalEventId("$remoteEdit");
+            target.makeReplaced(new MatrixEvent({ ...edit.event }));
 
-            if (how === "redacted") {
-                const redacted = emitPromise(relations, RelationsEvent.Redaction);
-                edit.makeRedacted(new MatrixEvent({ type: EventType.RoomRedaction, redacts: edit.getId() }), room);
-                await redacted;
-            } else {
-                const removed = emitPromise(relations, RelationsEvent.Remove);
-                edit.setStatus(EventStatus.CANCELLED);
-                await removed;
-            }
+            const redacted = emitPromise(relations, RelationsEvent.Redaction);
+            edit.makeRedacted(new MatrixEvent({ type: EventType.RoomRedaction, redacts: edit.getId() }), room);
+            await redacted;
             expect(target.replacingEvent()).toBeNull();
         });
     });

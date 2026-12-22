@@ -370,8 +370,9 @@ export class Relations extends TypedEventEmitter<RelationsEvent, EventHandlerMap
             return;
         }
 
-        // A bundled edit may not be in this collection. Don't let another sender's edit clear it.
-        if (!lastReplacement && targetEvent.replacingEvent() !== this.appliedReplacement) {
+        // Without a replacement, only clear the one set here: a bundled edit may not be in this collection.
+        const current = targetEvent.replacingEvent();
+        if (!lastReplacement && (!current || current.getId() !== this.appliedReplacement?.getId())) {
             return;
         }
 
