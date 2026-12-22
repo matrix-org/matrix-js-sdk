@@ -707,7 +707,15 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
         }
         await this.processRootEventPromise;
 
-        if (!this.initialEventsFetched) {
+        // Fetching initial events replaces cached ones, so wait until the server has answered.
+        const serverAnswered =
+            this.initialEventsFetched ||
+            !this.client.usingStoredVersions ||
+            (await this.client.getVersions().then(
+                () => true,
+                () => false,
+            ));
+        if (serverAnswered && !this.initialEventsFetched) {
             if (this.initalEventFetchProm) {
                 await this.initalEventFetchProm;
             } else {

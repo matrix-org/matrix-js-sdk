@@ -1311,6 +1311,9 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     protected serverVersionsPromise?: Promise<IServerVersions>;
     private serverVersions?: IServerVersions;
 
+    /** @internal Whether startup used stored versions and has not received a live response yet. */
+    public usingStoredVersions = false;
+
     protected turnServers: ITurnServer[] = [];
     protected turnServersExpiry = 0;
     protected checkTurnServersIntervalID?: ReturnType<typeof setInterval>;
@@ -1526,6 +1529,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
             if (storedVersions && storedSupport && !this.serverVersions) {
                 this.serverVersions = storedVersions;
                 this.canSupport = storedSupport;
+                this.usingStoredVersions = true;
             }
             if (this.serverVersions) {
                 // Save the fresh response, but keep thread support fixed until the next start.
@@ -6635,6 +6639,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         const serverVersions = await this.serverVersionsPromise;
         this.canSupport = await buildFeatureSupportMap(serverVersions);
         this.serverVersions = serverVersions;
+        this.usingStoredVersions = false;
 
         return serverVersions;
     }

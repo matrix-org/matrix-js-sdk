@@ -2900,7 +2900,7 @@ describe("MatrixClient syncing (IndexedDB version)", () => {
         idbHttpBackend.stop();
     });
 
-    it("should restore cached threads before /versions responds", async () => {
+    async function restoreCachedThread(dbName: string) {
         const roomId = "!cached-thread:example.org";
         const root = mkMessage({ room: roomId, user: selfUserId });
         const reply = mkMessage({
@@ -2917,7 +2917,7 @@ describe("MatrixClient syncing (IndexedDB version)", () => {
 
         const makeClient = (): TestClient =>
             new TestClient(selfUserId, "DEVICE", selfAccessToken, undefined, {
-                store: new IndexedDBStore({ indexedDB: globalThis.indexedDB, dbName: "cached-versions" }),
+                store: new IndexedDBStore({ indexedDB: globalThis.indexedDB, dbName }),
             });
         let { client, httpBackend } = makeClient();
         await client.store.startup();
@@ -2946,6 +2946,11 @@ describe("MatrixClient syncing (IndexedDB version)", () => {
             await client.store.destroy();
             await httpBackend.stop();
         });
+        return { client, httpBackend, roomId, root, reply };
+    }
+
+    it("should restore cached threads before /versions responds", async () => {
+        const { client, httpBackend, roomId, root } = await restoreCachedThread("cached-versions");
         const newVersions = { versions: ["v1.1"] };
         httpBackend.when("GET", "/versions").respond(200, newVersions);
         void client.startClient({ threadSupport: true });
@@ -2957,6 +2962,40 @@ describe("MatrixClient syncing (IndexedDB version)", () => {
         await httpBackend.flushAllExpected();
         await expect.poll(async () => (await client.store.getClientOptions())?.serverVersions).toEqual(newVersions);
         expect(Thread.hasServerSideSupport).toBe(FeatureSupport.Stable);
+    });
+
+    it("should keep cached thread replies offline and fetch initial events after reconnecting", async () => {
+        const { client, httpBackend, roomId, root, reply } = await restoreCachedThread("offline-cached-versions");
+        const offline = vi.spyOn(client.http, "fetch").mockRejectedValue(new TypeError("Offline"));
+        void client.startClient({ threadSupport: true });
+        await expect.poll(() => client.getSyncState()).toBe(SyncState.Error);
+
+        const thread = client.getRoom(roomId)!.getThread(root.event_id!)!;
+        const eventIds = () => thread.events.map((event) => event.getId());
+        expect(eventIds()).toEqual([root.event_id, reply.event_id]);
+        expect(Thread.hasServerSideSupport).toBe(FeatureSupport.Stable);
+        expect(thread.initialEventsFetched).toBe(false);
+
+        offline.mockRestore();
+        const newReply = mkMessage({
+            room: roomId,
+            user: selfUserId,
+            relatesTo: { rel_type: RelationType.Thread, event_id: root.event_id },
+        });
+        httpBackend.when("GET", "/versions").respond(200, { versions: ["v1.4"] }); // Sync keepalive
+        httpBackend.when("GET", "/pushrules/").respond(200, {});
+        httpBackend.when("POST", "/filter").respond(200, { filter_id: "a filter id" });
+        httpBackend.when("GET", "/sync").respond(200, {
+            ...syncData,
+            next_batch: "live_batch",
+            rooms: { join: { [roomId]: { timeline: { prev_batch: "prev", events: [newReply] } } } },
+        });
+        httpBackend.when("GET", "/versions").respond(200, { versions: ["v1.4"] }); // Thread discovery retry
+        httpBackend.when("GET", "/relations/").respond(200, { chunk: [newReply, reply] });
+        expect(client.retryImmediately()).toBe(true);
+        await httpBackend.flushAllExpected();
+        await expect.poll(() => thread.initialEventsFetched).toBe(true);
+        expect(eventIds()).toEqual([root.event_id, reply.event_id, newReply.event_id]);
     });
 
     it("should query server for which thread a 2nd order relation belongs to and stash in sync accumulator", async () => {
