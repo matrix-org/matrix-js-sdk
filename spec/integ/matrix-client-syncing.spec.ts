@@ -642,14 +642,8 @@ describe("MatrixClient syncing", () => {
 
         it("should skip malformed to-device messages", async () => {
             const toDeviceEvent = { type: "org.example.test", sender: otherUserId, content: {} };
-            const cryptoCallbacks = {
-                processSyncChanges: vi.fn().mockResolvedValue([]),
-                onSyncCompleted: vi.fn(),
-                stop: vi.fn(),
-                markAllTrackedUsersAsDirty: vi.fn(),
-            };
-            // @ts-ignore private field
-            client!.cryptoBackend = cryptoCallbacks;
+            const onToDevice = vi.fn();
+            client!.on(ClientEvent.ReceivedToDeviceMessage, onToDevice);
             httpBackend!.when("GET", "/sync").respond(200, {
                 ...syncData,
                 to_device: { events: [null, "not an event", [], toDeviceEvent] },
@@ -658,9 +652,7 @@ describe("MatrixClient syncing", () => {
             client!.startClient();
             await Promise.all([httpBackend!.flushAllExpected(), awaitSyncEvent()]);
 
-            expect(cryptoCallbacks.processSyncChanges).toHaveBeenCalledWith(
-                expect.objectContaining({ toDeviceEvents: [toDeviceEvent] }),
-            );
+            expect(onToDevice.mock.calls).toEqual([[{ message: toDeviceEvent, encryptionInfo: null }]]);
         });
     });
 
