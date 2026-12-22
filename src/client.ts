@@ -1311,7 +1311,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     protected serverVersionsPromise?: Promise<IServerVersions>;
     private serverVersions?: IServerVersions;
 
-    /** @internal Whether startup used stored versions and has not received a live response yet. */
+    /** @internal */
     public usingStoredVersions = false;
 
     protected turnServers: ITurnServer[] = [];
