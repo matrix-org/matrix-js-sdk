@@ -188,7 +188,10 @@ describe("eventMapperFor", function () {
         const roomId = "!room:example.org";
         const target = mkMessage({ event: true, room: roomId, user: userId });
         const edit = mkEdit(target, client, "@other:example.org", roomId);
-        const event = eventMapperFor(client, {})({
+        const event = eventMapperFor(
+            client,
+            {},
+        )({
             ...target.event,
             unsigned: { "m.relations": { [RelationType.Replace]: edit.event } },
         });
