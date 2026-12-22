@@ -349,12 +349,18 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
         // If we create or delete a backup while this check is waiting, the backup info it has is out of date. It must
         // then leave the cached info and the enabled backup alone, because the newer change has already set them.
         const changeCountAtStart = this.backupChangeCount;
+        const isOutdated = (): boolean => {
+            if (this.backupChangeCount === changeCountAtStart) return false;
+            this.logger.debug("Backup was created or deleted during the key backup check: ignoring its result");
+            return true;
+        };
 
         try {
             if (!backupInfo) {
                 backupInfo = await this.requestKeyBackupVersion();
             }
         } catch (e) {
+            if (isOutdated()) return null;
             this.logger.warn("Error checking for active key backup", e);
             this.serverBackupInfo = undefined;
             return null;
@@ -375,12 +381,7 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
         }
 
         const trustInfo = await this.isKeyBackupTrusted(backupInfo);
-
-        // check another operation hasn't superceded us: abort if so
-        if (this.backupChangeCount !== changeCountAtStart) {
-            this.logger.debug("Backup was created or deleted during the key backup check: ignoring its result");
-            return null;
-        }
+        if (isOutdated()) return null;
 
         // Per the spec, we should enable key upload if either (a) the backup is signed by a trusted key, or
         // (b) the public key matches the private decryption key that we have received from 4S.
