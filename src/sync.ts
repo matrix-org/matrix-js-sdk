@@ -2011,8 +2011,7 @@ export function _createAndReEmitRoom(client: MatrixClient, roomId: string, opts:
  * Pass the encryption-relevant parts of a sync response to the crypto layer, and dispatch the resulting to-device
  * messages on the client.
  *
- * Entries in `changes.toDeviceEvents` which are not objects are skipped, and the rest are filtered with
- * {@link noUnsafeEventProps}. If crypto is not enabled, the to-device messages are dispatched as received.
+ * To-device entries must be records and pass {@link noUnsafeEventProps}. Without crypto, they are dispatched unchanged.
  */
 export async function processSyncCryptoChanges(
     client: MatrixClient,
