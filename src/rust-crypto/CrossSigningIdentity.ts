@@ -14,11 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import {
-    type OlmMachine,
-    type CrossSigningStatus,
-    type CrossSigningBootstrapRequests,
-} from "@matrix-org/matrix-sdk-crypto-wasm";
+import { type OlmMachine, type CrossSigningStatus } from "@matrix-org/matrix-sdk-crypto-wasm";
 
 import type * as RustSdkCryptoJs from "@matrix-org/matrix-sdk-crypto-wasm";
 import { type BootstrapCrossSigningOpts } from "../crypto-api/index.ts";
@@ -132,38 +128,44 @@ export class CrossSigningIdentity {
     /** Reset our cross-signing keys
      *
      * This method will:
-     *   * Tell the OlmMachine to create new keys
-     *   * Upload the new public keys and the device signature to the server
-     *   * Upload the private keys to SSSS, if it is set up
+     *   1. Tell the OlmMachine to create new keys, without storing them
+     *   2. Upload the new public keys to the server
+     *   3. Store the new keys, and upload the device signature to the server
+     *   4. Upload the private keys to SSSS, if it is set up and `exportToSecretStorage` is set
+     *
+     * @param authUploadDeviceSigningKeys - Callback to authenticate the upload of the new public keys.
+     * @param opts.exportToSecretStorage - Whether to save the new private keys in secret storage. Defaults to true.
      */
-    private async resetCrossSigning(authUploadDeviceSigningKeys?: UIAuthCallback<void>): Promise<void> {
-        // XXX: We must find a way to make this atomic, currently if the user does not remember his account password
-        // or 4S passphrase/key the process will fail in a bad state, with keys rotated but not uploaded or saved in 4S.
-        const outgoingRequests: CrossSigningBootstrapRequests = await this.olmMachine.bootstrapCrossSigning(true);
+    public async resetCrossSigning(
+        authUploadDeviceSigningKeys?: UIAuthCallback<void>,
+        { exportToSecretStorage = true }: { exportToSecretStorage?: boolean } = {},
+    ): Promise<void> {
+        const reset = await this.olmMachine.resetCrossSigning(); // 1.
 
-        // If 4S is configured we need to update it.
+        this.logger.debug("resetCrossSigning: publishing public keys to server");
+        await this.outgoingRequestProcessor.makeOutgoingRequest(
+            reset.uploadSigningKeysRequest,
+            authUploadDeviceSigningKeys,
+        ); // 2.
+
+        const uploadSignaturesRequest = await reset.commit(); // 3.
+        await this.outgoingRequestProcessor.makeOutgoingRequest(uploadSignaturesRequest);
+
+        // Skip exporting the new identity to 4S if asked to.
+        if (!exportToSecretStorage) {
+            return;
+        }
+
+        // If 4S is configured we need to update it. The export reads the keys back from the
+        // crypto store, so it has to happen after the commit above.
         if (!(await this.secretStorage.hasKey())) {
             this.logger.warn(
                 "resetCrossSigning: Secret storage is not yet set up; not exporting keys to secret storage yet.",
             );
             // the keys should get uploaded to 4S once that is set up.
         } else {
-            // Update 4S before uploading cross-signing keys, to stay consistent with legacy that asks
-            // 4S passphrase before asking for account password.
-            // Ultimately should be made atomic and resistant to forgotten password/passphrase.
             this.logger.debug("resetCrossSigning: exporting private keys to secret storage");
-            await this.exportCrossSigningKeysToStorage();
-        }
-
-        this.logger.debug("resetCrossSigning: publishing public keys to server");
-        for (const req of [
-            outgoingRequests.uploadKeysRequest,
-            outgoingRequests.uploadSigningKeysRequest,
-            outgoingRequests.uploadSignaturesRequest,
-        ]) {
-            if (req) {
-                await this.outgoingRequestProcessor.makeOutgoingRequest(req, authUploadDeviceSigningKeys);
-            }
+            await this.exportCrossSigningKeysToStorage(); // 4.
         }
     }
 

@@ -83,7 +83,7 @@ const DEFAULT_OVERRIDE_RULES: Record<string, IPushRule> = {
         ],
     },
     ".m.rule.reaction": {
-        // For homeservers which don't support MSC2153 yet
+        // For homeservers which don't support MSC2677 yet
         rule_id: ".m.rule.reaction",
         default: true,
         enabled: true,
@@ -96,9 +96,9 @@ const DEFAULT_OVERRIDE_RULES: Record<string, IPushRule> = {
         ],
         actions: [PushRuleActionName.DontNotify],
     },
-    ".org.matrix.msc3786.rule.room.server_acl": {
+    ".m.rule.room.server_acl": {
         // For homeservers which don't support MSC3786 yet
-        rule_id: ".org.matrix.msc3786.rule.room.server_acl",
+        rule_id: ".m.rule.room.server_acl",
         default: true,
         enabled: true,
         conditions: [
@@ -115,6 +115,15 @@ const DEFAULT_OVERRIDE_RULES: Record<string, IPushRule> = {
         ],
         actions: [],
     },
+};
+
+/**
+ * The stable IDs of default rules, by the unstable IDs that servers which implemented them before they were in the spec
+ * send them under. A rule under an unstable ID stands in for the stable one, rather than having it added alongside.
+ */
+const STABLE_IDS_OF_UNSTABLE_DEFAULT_RULES: Record<string, string> = {
+    // Sent by Synapse 1.59 to 1.69, with `experimental_features.msc3786_enabled`
+    ".org.matrix.msc3786.rule.room.server_acl": ".m.rule.room.server_acl",
 };
 
 // A special rule id for `EXPECTED_DEFAULT_OVERRIDE_RULE_IDS` and friends which denotes where user-defined rules live in the order.
@@ -135,7 +144,6 @@ const EXPECTED_DEFAULT_OVERRIDE_RULE_IDS: OrderedRules = [
     RuleId.Tombstone,
     ".m.rule.reaction",
     ".m.rule.room.server_acl",
-    ".org.matrix.msc3786.rule.room.server_acl",
     ".m.rule.suppress_edits",
 ];
 
@@ -207,7 +215,7 @@ function mergeRulesWithDefaults(
     const newRules: IPushRule[] = [];
     // Merge our expected rules (including the incoming custom rules) into the incoming default rules.
     for (const rule of incomingDefaultRules) {
-        const ruleIndex = orderedRuleIds.indexOf(rule.rule_id);
+        const ruleIndex = orderedRuleIds.indexOf(STABLE_IDS_OF_UNSTABLE_DEFAULT_RULES[rule.rule_id] ?? rule.rule_id);
         if (ruleIndex === -1) {
             // an unrecognised rule; copy it over
             newRules.push(rule);

@@ -129,6 +129,15 @@ export class IndexedDBStoreWorker {
             case "removeUserProfiles":
                 prom = this.backend?.removeUserProfiles(msg.args[0]);
                 break;
+            case "getPendingEvents":
+                prom = this.backend?.getPendingEvents(msg.args[0]);
+                break;
+            case "setPendingEvents":
+                prom = this.backend?.setPendingEvents(msg.args[0], msg.args[1]);
+                break;
+            case "removePendingEvents":
+                prom = this.backend?.removePendingEvents(msg.args[0]);
+                break;
         }
 
         if (prom === undefined) {

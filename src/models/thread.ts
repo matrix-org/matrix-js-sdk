@@ -233,12 +233,12 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
 
     public static setServerSideSupport(status: FeatureSupport): void {
         Thread.hasServerSideSupport = status;
-        // XXX: This global latching behaviour is really unexpected and means that you can't undo when moving to a server without support
-        if (status !== FeatureSupport.Stable) {
-            FILTER_RELATED_BY_SENDERS.setPreferUnstable(true);
-            FILTER_RELATED_BY_REL_TYPES.setPreferUnstable(true);
-            THREAD_RELATION_TYPE.setPreferUnstable(true);
-        }
+        // Use the unstable identifiers only with a server which supports nothing but them: threads need no server
+        // support to be sent, so without any the stable identifiers are used, as the spec says.
+        const preferUnstable = status === FeatureSupport.Experimental;
+        FILTER_RELATED_BY_SENDERS.setPreferUnstable(preferUnstable);
+        FILTER_RELATED_BY_REL_TYPES.setPreferUnstable(preferUnstable);
+        THREAD_RELATION_TYPE.setPreferUnstable(preferUnstable);
     }
 
     public static setServerSideListSupport(status: FeatureSupport): void {
