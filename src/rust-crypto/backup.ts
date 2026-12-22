@@ -365,6 +365,7 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
             this.serverBackupInfo = undefined;
             return null;
         }
+        if (isOutdated()) return null;
         this.checkedForBackup = true;
         this.serverBackupInfo = backupInfo;
 
