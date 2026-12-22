@@ -640,8 +640,7 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
      * @returns a KeyBackupCreationInfo - All information related to the backup.
      */
     public async setupKeyBackup(signObject: (authData: AuthData) => Promise<void>): Promise<KeyBackupCreationInfo> {
-        // Wait for any active call to `checkKeyBackupAndEnable` to complete, to avoid racing with it. A check that
-        // starts after this point is handled by `backupChangeCount`.
+        // Wait for any active call to `checkKeyBackupAndEnable` to complete, to avoid racing with it.
         if (this.keyBackupCheckInProgress) {
             await this.keyBackupCheckInProgress;
         }
