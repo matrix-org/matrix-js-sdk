@@ -184,6 +184,8 @@
                 "typescript/no-floating-promises": "off",
                 "typescript/no-misused-spread": "off",
                 "typescript/consistent-return": "off",
+                // Tests use object literals & mocks in place of class instances extensively
+                "typescript/no-unsafe-class-instance-assignment": "off",
                 "vitest/require-mock-type-parameters": "off",
                 "vitest/no-disabled-tests": "off",
                 "vitest/no-conditional-expect": "off",

@@ -111,4 +111,24 @@ describe("IndexedDBStoreWorker", () => {
             }),
         );
     });
+
+    it.each([
+        ["getPendingEvents", ["!room:id"], [{ type: "m.room.message" }]],
+        ["setPendingEvents", ["!room:id", [{ type: "m.room.message" }]], undefined],
+        ["removePendingEvents", ["!room:id"], undefined],
+    ] as const)("responds to %s", async (command, args, result) => {
+        const method = vi.fn().mockResolvedValue(result);
+        mockBackend[command] = method;
+
+        worker.onMessage({ data: { command, seq: 2, args } } as MessageEvent);
+
+        expect(method).toHaveBeenCalledWith(...args);
+        await waitFor(() =>
+            expect(postMessage).toHaveBeenCalledWith({
+                command: "cmd_success",
+                seq: 2,
+                result,
+            }),
+        );
+    });
 });

@@ -17,7 +17,7 @@ limitations under the License.
 
 import { type IClientWellKnown, type IWellKnownConfig, type IServerVersions } from "./client.ts";
 import { logger } from "./logger.ts";
-import { type MatrixError, Method, timeoutSignal } from "./http-api/index.ts";
+import { Method, timeoutSignal } from "./http-api/index.ts";
 import { SUPPORTED_MATRIX_VERSIONS } from "./version-support.ts";
 
 // Dev note: Auto discovery is part of the spec.
@@ -495,10 +495,7 @@ export class AutoDiscovery {
                 error,
                 raw: {},
                 action: AutoDiscoveryAction.FAIL_PROMPT,
-                reason:
-                    (error as MatrixError)?.name === "SyntaxError"
-                        ? AutoDiscovery.ERROR_INVALID_JSON
-                        : AutoDiscovery.ERROR_INVALID,
+                reason: error?.name === "SyntaxError" ? AutoDiscovery.ERROR_INVALID_JSON : AutoDiscovery.ERROR_INVALID,
             };
         }
     }

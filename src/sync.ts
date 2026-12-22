@@ -325,6 +325,12 @@ export class SyncApi {
         const filter = new Filter(this.client.credentials.userId);
         filter.setTimelineLimit(1);
         filter.setIncludeLeaveRooms(true);
+        // The rooms the client's own filter leaves out are left out of the left-rooms sync too.
+        const notRooms = this.opts.filter?.getDefinition().room?.not_rooms;
+        if (notRooms?.length) {
+            const definition = filter.getDefinition();
+            filter.setDefinition({ ...definition, room: { ...definition.room, not_rooms: notRooms } });
+        }
 
         const localTimeoutMs = this.opts.pollTimeout! + BUFFER_PERIOD_MS;
 
@@ -774,6 +780,9 @@ export class SyncApi {
                 initialFilter.setTimelineLimit(this.opts.initialSyncLimit!);
                 // Use an inline filter, no point uploading it for a single usage
                 firstSyncFilter = JSON.stringify(initialFilter.getDefinition());
+                // An initial sync doesn't tell us about changed devices, so we
+                // need to reset the device tracking.
+                await this.syncOpts.cryptoCallbacks?.markAllTrackedUsersAsDirty();
             }
 
             // Send this first sync request here so we can then wait for the saved
@@ -1965,6 +1974,7 @@ export function _createAndReEmitRoom(client: MatrixClient, roomId: string, opts:
         RoomEvent.Redaction,
         RoomEvent.RedactionCancelled,
         RoomEvent.Receipt,
+        RoomEvent.RetentionChanged,
         RoomEvent.Tags,
         RoomEvent.LocalEchoUpdated,
         RoomEvent.AccountData,

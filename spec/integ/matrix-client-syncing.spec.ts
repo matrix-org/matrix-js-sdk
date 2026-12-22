@@ -16,7 +16,7 @@ limitations under the License.
 
 import "fake-indexeddb/auto";
 
-import type HttpBackend from "matrix-mock-request";
+import type HttpBackend from "../test-utils/HttpBackend";
 import {
     EventTimeline,
     MatrixEvent,
@@ -38,6 +38,8 @@ import {
     RelationType,
     EventType,
     MatrixEventEvent,
+    Filter,
+    type IStartClientOpts,
 } from "../../src";
 import { ReceiptType } from "../../src/@types/read_receipts";
 import { UNREAD_THREAD_NOTIFICATIONS } from "../../src/@types/sync";
@@ -108,7 +110,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.since).toEqual(syncData.next_batch);
+                    expect(req.queryParams.since).toEqual(syncData.next_batch);
                 })
                 .respond(200, syncData);
 
@@ -353,7 +355,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(JSON.parse(req.queryParams!.filter).room.state.lazy_load_members).toBeTruthy();
+                    expect(JSON.parse(req.queryParams.filter).room.state.lazy_load_members).toBeTruthy();
                 })
                 .respond(200, syncData);
 
@@ -369,7 +371,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(JSON.parse(req.queryParams!.filter).room?.state?.lazy_load_members).toBeFalsy();
+                    expect(JSON.parse(req.queryParams.filter).room?.state?.lazy_load_members).toBeFalsy();
                 })
                 .respond(200, syncData);
 
@@ -479,14 +481,14 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(JSON.parse(req.queryParams!.filter).room.timeline.limit).toEqual(1);
+                    expect(JSON.parse(req.queryParams.filter).room.timeline.limit).toEqual(1);
                 })
                 .respond(200, syncData);
             // 2nd request
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.filter).toEqual("a filter id");
+                    expect(req.queryParams.filter).toEqual("a filter id");
                 })
                 .respond(200, syncData);
 
@@ -500,7 +502,7 @@ describe("MatrixClient syncing", () => {
             httpBackend!
                 .when("GET", "/sync")
                 .check((req) => {
-                    expect(req.queryParams!.filter).toEqual("a filter id");
+                    expect(req.queryParams.filter).toEqual("a filter id");
                 })
                 .respond(200, syncData);
 
@@ -518,6 +520,7 @@ describe("MatrixClient syncing", () => {
                 processSyncChanges: vi.fn().mockResolvedValue([]),
                 onSyncCompleted: vi.fn(),
                 stop: vi.fn(),
+                markAllTrackedUsersAsDirty: vi.fn(),
             };
             // @ts-ignore private field
             client!.cryptoBackend = cryptoCallbacks;
@@ -545,6 +548,7 @@ describe("MatrixClient syncing", () => {
                 processSyncChanges: vi.fn().mockRejectedValue(new Error("crypto store is broken")),
                 onSyncCompleted: vi.fn(),
                 stop: vi.fn(),
+                markAllTrackedUsersAsDirty: vi.fn(),
             };
             // @ts-ignore private field
             client!.cryptoBackend = cryptoCallbacks;
@@ -567,6 +571,73 @@ describe("MatrixClient syncing", () => {
 
             expect(cryptoCallbacks.processSyncChanges).toHaveBeenCalledTimes(1);
             expect(client!.getRoom(roomOne)).toBeTruthy();
+        });
+
+        it("should reset tracked users on an initial sync, but not on subsequent syncs", async () => {
+            // If we don't have a prior sync token, we will do an initial sync.
+            // When we do this, we should tell the crypto callbacks to reset its
+            // device tracking.  After the initial sync is done, we should not
+            // reset the device tracking again when we sync again.
+            const cryptoCallbacks = {
+                processSyncChanges: vi.fn().mockResolvedValue([]),
+                onSyncCompleted: vi.fn(),
+                stop: vi.fn(),
+                markAllTrackedUsersAsDirty: vi.fn(),
+            };
+            // @ts-ignore private field
+            client!.cryptoBackend = cryptoCallbacks;
+
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams).not.toHaveProperty("since");
+                    expect(cryptoCallbacks.markAllTrackedUsersAsDirty.mock.calls).toHaveLength(1);
+                })
+                .respond(200, syncData);
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams.since).toEqual(syncData.next_batch);
+                    expect(cryptoCallbacks.markAllTrackedUsersAsDirty.mock.calls).toHaveLength(1);
+                })
+                .respond(200, syncData);
+
+            client!.startClient();
+
+            await httpBackend!.flushAllExpected();
+        });
+
+        it("should not reset tracked users on the first sync if it's not an initial sync", async () => {
+            // If we have a saved sync token, we don't need to reset our device
+            // tracking since we aren't doing an initial sync.
+            const cryptoCallbacks = {
+                processSyncChanges: vi.fn().mockResolvedValue([]),
+                onSyncCompleted: vi.fn(),
+                stop: vi.fn(),
+                markAllTrackedUsersAsDirty: vi.fn(),
+            };
+            // @ts-ignore private field
+            client!.cryptoBackend = cryptoCallbacks;
+            client!.store.getSavedSyncToken = vi.fn().mockResolvedValue("this-is-a-token");
+
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams.since).toEqual("this-is-a-token");
+                    expect(cryptoCallbacks.markAllTrackedUsersAsDirty.mock.calls).toHaveLength(0);
+                })
+                .respond(200, syncData);
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams.since).toEqual(syncData.next_batch);
+                    expect(cryptoCallbacks.markAllTrackedUsersAsDirty.mock.calls).toHaveLength(0);
+                })
+                .respond(200, syncData);
+
+            client!.startClient();
+
+            await httpBackend!.flushAllExpected();
         });
     });
 
@@ -2226,7 +2297,7 @@ describe("MatrixClient syncing", () => {
                                 "m.in_reply_to": {
                                     event_id: firstEventId,
                                 },
-                                "rel_type": "io.element.thread",
+                                "rel_type": "m.thread",
                             },
                         },
                     }) as IRoomEvent;
@@ -2245,7 +2316,7 @@ describe("MatrixClient syncing", () => {
                                 "m.in_reply_to": {
                                     event_id: firstEventId,
                                 },
-                                "rel_type": "io.element.thread",
+                                "rel_type": "m.thread",
                             },
                         },
                     }) as IRoomEvent;
@@ -2395,51 +2466,60 @@ describe("MatrixClient syncing", () => {
         it.todo("should sync when the user explicitly calls joinRoom", () => {});
     });
 
-    describe("syncLeftRooms", () => {
-        beforeEach(async () => {
-            void client!.startClient();
+    const startClientForLeftRooms = async (opts?: IStartClientOpts) => {
+        void client!.startClient(opts);
 
-            await httpBackend!.flushAllExpected();
-            // the /sync call from syncLeftRooms ends up in the request
-            // queue behind the call from the running client; add a response
-            // to flush the client's one out.
-            httpBackend!.when("GET", "/sync").respond(200, {});
+        await httpBackend!.flushAllExpected();
+        // the /sync call from syncLeftRooms ends up in the request
+        // queue behind the call from the running client; add a response
+        // to flush the client's one out.
+        httpBackend!.when("GET", "/sync").respond(200, {});
+    };
+
+    // Runs syncLeftRooms and gives the filter it uploaded, once it has synced with that filter.
+    const leftRoomsFilter = async (): Promise<unknown> => {
+        let uploaded: unknown;
+        httpBackend!
+            .when("POST", "/filter")
+            .check((req) => {
+                uploaded = req.data;
+            })
+            .respond(200, { filter_id: "another_id" });
+
+        const prom = new Promise<void>((resolve) => {
+            httpBackend!
+                .when("GET", "/sync")
+                .check((req) => {
+                    expect(req.queryParams.filter).toEqual("another_id");
+                    resolve();
+                })
+                .respond(200, {});
         });
 
-        it("should create and use an appropriate filter", () => {
-            httpBackend!
-                .when("POST", "/filter")
-                .check((req) => {
-                    expect(req.data).toEqual({
-                        room: {
-                            timeline: { limit: 1 },
-                            include_leave: true,
-                        },
-                    });
-                })
-                .respond(200, { filter_id: "another_id" });
+        client!.syncLeftRooms();
 
-            const prom = new Promise<void>((resolve) => {
-                httpBackend!
-                    .when("GET", "/sync")
-                    .check((req) => {
-                        expect(req.queryParams!.filter).toEqual("another_id");
-                        resolve();
-                    })
-                    .respond(200, {});
+        // first flush the filter request; this will make syncLeftRooms
+        // make its /sync call
+        await Promise.all([
+            httpBackend!.flush("/filter").then(() => {
+                // flush the syncs
+                return httpBackend!.flushAllExpected();
+            }),
+            prom,
+        ]);
+        return uploaded;
+    };
+
+    describe("syncLeftRooms", () => {
+        beforeEach(() => startClientForLeftRooms());
+
+        it("should create and use an appropriate filter", async () => {
+            expect(await leftRoomsFilter()).toEqual({
+                room: {
+                    timeline: { limit: 1 },
+                    include_leave: true,
+                },
             });
-
-            client!.syncLeftRooms();
-
-            // first flush the filter request; this will make syncLeftRooms
-            // make its /sync call
-            return Promise.all([
-                httpBackend!.flush("/filter").then(() => {
-                    // flush the syncs
-                    return httpBackend!.flushAllExpected();
-                }),
-                prom,
-            ]);
         });
 
         it("should set the back-pagination token on left rooms", () => {
@@ -2532,6 +2612,23 @@ describe("MatrixClient syncing", () => {
                 expect(room.currentState.getStateEvents("m.room.topic", "")?.getContent().topic).toBe(
                     "A new room topic",
                 );
+            });
+        });
+    });
+    describe("syncLeftRooms with rooms the client's filter leaves out", () => {
+        beforeEach(() => {
+            const filter = new Filter(selfUserId);
+            filter.setDefinition({ room: { not_rooms: [roomTwo] } });
+            return startClientForLeftRooms({ filter });
+        });
+
+        it("should leave the same rooms out of the left-rooms filter", async () => {
+            expect(await leftRoomsFilter()).toEqual({
+                room: {
+                    timeline: { limit: 1 },
+                    include_leave: true,
+                    not_rooms: [roomTwo],
+                },
             });
         });
     });

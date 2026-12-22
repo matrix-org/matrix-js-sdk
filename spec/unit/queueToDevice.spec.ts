@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import MockHttpBackend from "matrix-mock-request";
+import MockHttpBackend from "../test-utils/HttpBackend";
 import { indexedDB as fakeIndexedDB } from "fake-indexeddb";
 
 import { IndexedDBStore, MatrixEvent, MemoryStore, type Room } from "../../src";
@@ -82,7 +82,7 @@ describe.each([[StoreType.Memory], [StoreType.IndexedDB]])("queueToDevice (%s st
             client = new MatrixClient({
                 baseUrl: "https://my.home.server",
                 accessToken: "my.access.token",
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+                fetchFn: httpBackend.fetchFn,
                 store,
             });
         });
@@ -260,7 +260,7 @@ describe.each([[StoreType.Memory], [StoreType.IndexedDB]])("queueToDevice (%s st
             client = new MatrixClient({
                 baseUrl: "https://my.home.server",
                 accessToken: "my.access.token",
-                fetchFn: httpBackend.fetchFn as typeof globalThis.fetch,
+                fetchFn: httpBackend.fetchFn,
                 store,
             });
         });
