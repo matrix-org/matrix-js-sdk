@@ -1899,6 +1899,64 @@ describe("MatrixClient", function () {
             expect(httpLookups).toHaveLength(0);
         });
 
+        it("updates the profile cache and emits an update after setting a property", async () => {
+            const ownUserId = client.credentials.userId!;
+            (client.store as MockedObject<IStore>).getUserProfile.mockResolvedValue({ other_key: "bar" });
+            const onUpdate = vi.fn();
+            client.on(ClientEvent.UserProfileUpdate, onUpdate);
+            httpLookups = [
+                {
+                    method: "PUT",
+                    prefix: unstableMSC4133Prefix,
+                    path: "/profile/" + encodeURIComponent(ownUserId) + "/test_key",
+                    expectBody: { test_key: "foo" },
+                },
+            ];
+
+            await client.setExtendedProfileProperty("test_key", "foo");
+
+            expect(client.store.storeUserProfiles).toHaveBeenCalledWith(
+                new Map([[ownUserId, { other_key: "bar", test_key: "foo" }]]),
+            );
+            expect(onUpdate).toHaveBeenCalledWith(ownUserId, { test_key: "foo" });
+        });
+
+        it("does not update the profile cache or emit an update if setting a property fails", async () => {
+            const onUpdate = vi.fn();
+            client.on(ClientEvent.UserProfileUpdate, onUpdate);
+            httpLookups = [
+                {
+                    method: "PUT",
+                    prefix: unstableMSC4133Prefix,
+                    path: "/profile/" + encodeURIComponent(client.credentials.userId!) + "/test_key",
+                    error: { errcode: "M_FORBIDDEN", httpStatus: 403 },
+                },
+            ];
+
+            await expect(client.setExtendedProfileProperty("test_key", "foo")).rejects.toThrow(MatrixError);
+
+            expect(client.store.storeUserProfiles).not.toHaveBeenCalled();
+            expect(onUpdate).not.toHaveBeenCalled();
+        });
+
+        it("still resolves and emits an update if the profile cache cannot be updated", async () => {
+            const ownUserId = client.credentials.userId!;
+            (client.store as MockedObject<IStore>).storeUserProfiles.mockRejectedValue(new Error("store broken"));
+            const onUpdate = vi.fn();
+            client.on(ClientEvent.UserProfileUpdate, onUpdate);
+            httpLookups = [
+                {
+                    method: "PUT",
+                    prefix: unstableMSC4133Prefix,
+                    path: "/profile/" + encodeURIComponent(ownUserId) + "/test_key",
+                    expectBody: { test_key: "foo" },
+                },
+            ];
+
+            await expect(client.setExtendedProfileProperty("test_key", "foo")).resolves.toBeUndefined();
+            expect(onUpdate).toHaveBeenCalledWith(ownUserId, { test_key: "foo" });
+        });
+
         it("can delete a property in our extended profile", async () => {
             httpLookups = [
                 {
@@ -1909,6 +1967,30 @@ describe("MatrixClient", function () {
             ];
             await expect(client.deleteExtendedProfileProperty("test_key")).resolves.toEqual(undefined);
             expect(httpLookups).toHaveLength(0);
+        });
+
+        it("caches a deleted property as null and emits an update", async () => {
+            const ownUserId = client.credentials.userId!;
+            (client.store as MockedObject<IStore>).getUserProfile.mockResolvedValue({
+                other_key: "bar",
+                test_key: "foo",
+            });
+            const onUpdate = vi.fn();
+            client.on(ClientEvent.UserProfileUpdate, onUpdate);
+            httpLookups = [
+                {
+                    method: "DELETE",
+                    prefix: unstableMSC4133Prefix,
+                    path: "/profile/" + encodeURIComponent(ownUserId) + "/test_key",
+                },
+            ];
+
+            await client.deleteExtendedProfileProperty("test_key");
+
+            expect(client.store.storeUserProfiles).toHaveBeenCalledWith(
+                new Map([[ownUserId, { other_key: "bar", test_key: null }]]),
+            );
+            expect(onUpdate).toHaveBeenCalledWith(ownUserId, { test_key: null });
         });
 
         it("can patch our extended profile", async () => {
@@ -1929,6 +2011,9 @@ describe("MatrixClient", function () {
                 },
             ];
             await expect(client.patchExtendedProfile(testProfile)).resolves.toEqual(patchedProfile);
+            expect(client.store.storeUserProfiles).toHaveBeenCalledWith(
+                new Map([[client.credentials.userId!, patchedProfile]]),
+            );
         });
 
         it("can replace our extended profile", async () => {
@@ -1945,6 +2030,27 @@ describe("MatrixClient", function () {
                 },
             ];
             await expect(client.setExtendedProfile(testProfile)).resolves.toEqual(undefined);
+        });
+
+        it("replaces the cached profile and emits an update after replacing our extended profile", async () => {
+            const ownUserId = client.credentials.userId!;
+            const testProfile = { test_key: "foo" };
+            (client.store as MockedObject<IStore>).getUserProfile.mockResolvedValue({ old_key: "gone" });
+            const onUpdate = vi.fn();
+            client.on(ClientEvent.UserProfileUpdate, onUpdate);
+            httpLookups = [
+                {
+                    method: "PUT",
+                    prefix: unstableMSC4133Prefix,
+                    path: "/profile/" + encodeURIComponent(ownUserId),
+                    expectBody: testProfile,
+                },
+            ];
+
+            await client.setExtendedProfile(testProfile);
+
+            expect(client.store.storeUserProfiles).toHaveBeenCalledWith(new Map([[ownUserId, testProfile]]));
+            expect(onUpdate).toHaveBeenCalledWith(ownUserId, testProfile);
         });
     });
 
