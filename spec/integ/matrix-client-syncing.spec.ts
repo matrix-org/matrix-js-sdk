@@ -639,6 +639,21 @@ describe("MatrixClient syncing", () => {
 
             await httpBackend!.flushAllExpected();
         });
+
+        it("should skip malformed to-device messages", async () => {
+            const toDeviceEvent = { type: "org.example.test", sender: otherUserId, content: {} };
+            const onToDevice = vi.fn();
+            client!.on(ClientEvent.ReceivedToDeviceMessage, onToDevice);
+            httpBackend!.when("GET", "/sync").respond(200, {
+                ...syncData,
+                to_device: { events: [null, "not an event", [], toDeviceEvent] },
+            });
+
+            client!.startClient();
+            await Promise.all([httpBackend!.flushAllExpected(), awaitSyncEvent()]);
+
+            expect(onToDevice.mock.calls).toEqual([[{ message: toDeviceEvent, encryptionInfo: null }]]);
+        });
     });
 
     describe("resolving invites to profile info", () => {
