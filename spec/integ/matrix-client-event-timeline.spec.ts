@@ -1619,22 +1619,6 @@ describe("MatrixClient event timelines", function () {
                 });
                 THREAD_REPLY_REACTION.localTimestamp += 1000;
 
-                // Modified thread root event containing latest thread reply in its unsigned
-                const THREAD_ROOT_UPDATED = {
-                    ...THREAD_ROOT,
-                    unsigned: {
-                        ...THREAD_ROOT.unsigned,
-                        "m.relations": {
-                            ...THREAD_ROOT.unsigned!["m.relations"],
-                            "m.thread": {
-                                ...THREAD_ROOT.unsigned!["m.relations"]!["m.thread"],
-                                count: 1,
-                                latest_event: THREAD_REPLY,
-                            },
-                        },
-                    },
-                };
-
                 // Response with test data for the thread list request
                 const threadsResponse = {
                     chunk: [THREAD2_ROOT, THREAD_ROOT],
@@ -1676,9 +1660,7 @@ describe("MatrixClient event timelines", function () {
                 const thread = room.getThread(THREAD_ROOT.event_id!)!;
                 thread.initialEventsFetched = true;
                 const prom = emitPromise(room, ThreadEvent.Update);
-                respondToEvent(THREAD_ROOT_UPDATED);
                 await room.addLiveEvents([THREAD_REPLY_REACTION], { addToState: false });
-                await httpBackend.flushAllExpected();
                 await prom;
                 expect(thread.length).toBe(1); // reactions don't count towards the length of a thread
                 // Test thread order is unchanged

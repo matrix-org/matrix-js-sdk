@@ -2984,7 +2984,6 @@ describe("Room", function () {
 
             // XXX: If we add the relation to the thread response before the thread finishes fetching via /relations
             // then the test will fail
-            await emitPromise(room, ThreadEvent.Update);
             await Promise.all([
                 emitPromise(room, ThreadEvent.Update),
                 room.addLiveEvents([threadResponseEdit], { addToState: false }),
@@ -3252,7 +3251,6 @@ describe("Room", function () {
                     },
                 });
 
-            await emitPromise(room, ThreadEvent.Update);
             const threadResponse2Redaction = mkRedaction(threadResponse2);
             await room.addLiveEvents([threadResponse2Redaction], { addToState: false });
             expect(thread).toHaveLength(1);
