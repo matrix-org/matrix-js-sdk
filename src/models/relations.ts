@@ -54,6 +54,7 @@ export class Relations extends TypedEventEmitter<RelationsEvent, EventHandlerMap
     private targetEvent: MatrixEvent | null = null;
     private creationEmitted = false;
     private replacementUpdateId = 0;
+    private appliedReplacement?: MatrixEvent;
     private readonly client: MatrixClient;
 
     /**
@@ -369,12 +370,14 @@ export class Relations extends TypedEventEmitter<RelationsEvent, EventHandlerMap
             return;
         }
 
-        // Avoid emitting Event.replaced when there is no replacement and none currently set.
-        if (!lastReplacement && !targetEvent.replacingEvent()) {
+        // Without a replacement, only clear the one set here: a bundled edit may not be in this collection.
+        const current = targetEvent.replacingEvent();
+        if (!lastReplacement && (!current || current.getId() !== this.appliedReplacement?.getId())) {
             return;
         }
 
-        targetEvent.makeReplaced(lastReplacement ?? undefined);
+        this.appliedReplacement = lastReplacement ?? undefined;
+        targetEvent.makeReplaced(this.appliedReplacement);
     }
 
     private maybeEmitCreated(): void {

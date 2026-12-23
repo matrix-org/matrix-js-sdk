@@ -14,9 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { MatrixClient, MatrixEvent, MatrixEventEvent, type MatrixScheduler, Room } from "../../src";
+import { MatrixClient, MatrixEvent, MatrixEventEvent, type MatrixScheduler, RelationType, Room } from "../../src";
 import { eventMapperFor } from "../../src/event-mapper";
 import { type IStore } from "../../src/store";
+import { mkEdit, mkMessage } from "../test-utils/test-utils";
 
 describe("eventMapperFor", function () {
     let rooms: Room[] = [];
@@ -181,5 +182,19 @@ describe("eventMapperFor", function () {
         expect(evListener.mock.calls[0][0]).toEqual(event2);
 
         expect(event1).not.toBe(event2); // the event wasn't added to a room so de-duplication wouldn't occur
+    });
+
+    it("should ignore a bundled edit from another sender", () => {
+        const roomId = "!room:example.org";
+        const target = mkMessage({ event: true, room: roomId, user: userId });
+        const edit = mkEdit(target, client, "@other:example.org", roomId);
+        const event = eventMapperFor(
+            client,
+            {},
+        )({
+            ...target.event,
+            unsigned: { "m.relations": { [RelationType.Replace]: edit.event } },
+        });
+        expect(event.replacingEvent()).toBeNull();
     });
 });

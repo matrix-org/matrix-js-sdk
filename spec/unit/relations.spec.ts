@@ -20,7 +20,8 @@ import { MatrixEvent, MatrixEventEvent } from "../../src/models/event";
 import { Room } from "../../src/models/room";
 import { Relations, RelationsEvent } from "../../src/models/relations";
 import { TestClient } from "../TestClient";
-import { MatrixClient, RelationType } from "../../src";
+import { emitPromise, mkEdit, mkMessage } from "../test-utils/test-utils";
+import { EventType, MatrixClient, RelationType } from "../../src";
 import { logger } from "../../src/logger";
 
 describe("Relations", function () {
@@ -374,6 +375,48 @@ describe("Relations", function () {
             await relations.addEvent(edit);
 
             expect(targetEvent.replacingEvent()).toBe(edit);
+        });
+    });
+
+    describe("m.replace ownership", () => {
+        const alice = "@alice:example.org";
+        const bob = "@bob:example.org";
+        const roomId = "!room:example.org";
+        let room: Room;
+        let relations: Relations;
+        let target: MatrixEvent;
+
+        beforeEach(() => {
+            room = new Room(roomId, new TestClient(alice).client, alice);
+            relations = new Relations(RelationType.Replace, EventType.RoomMessage, room);
+            target = mkMessage({ event: true, room: roomId, user: alice });
+        });
+
+        it.each(["already known", "set afterwards"])("keeps a bundled edit when the target is %s", async (when) => {
+            if (when === "already known") await relations.setTargetEvent(target);
+            const bundled = mkEdit(target, room.client, alice, roomId);
+            target.makeReplaced(bundled);
+            await relations.addEvent(mkEdit(target, room.client, bob, roomId));
+            if (when === "set afterwards") await relations.setTargetEvent(target);
+            expect(target.replacingEvent()).toBe(bundled);
+        });
+
+        it("clears a re-fetched copy of the author's edit when redacted", async () => {
+            const onReplaced = vi.fn();
+            target.on(MatrixEventEvent.Replaced, onReplaced);
+            await relations.setTargetEvent(target);
+            expect(onReplaced).not.toHaveBeenCalled();
+
+            const edit = mkEdit(target, room.client, alice, roomId);
+            await relations.addEvent(edit);
+            expect(target.replacingEvent()).toBe(edit);
+            edit.replaceLocalEventId("$remoteEdit");
+            target.makeReplaced(new MatrixEvent({ ...edit.event }));
+
+            const redacted = emitPromise(relations, RelationsEvent.Redaction);
+            edit.makeRedacted(new MatrixEvent({ type: EventType.RoomRedaction, redacts: edit.getId() }), room);
+            await redacted;
+            expect(target.replacingEvent()).toBeNull();
         });
     });
 
