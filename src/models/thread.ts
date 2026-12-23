@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { type MatrixClient, PendingEventOrdering } from "../client.ts";
+import { type IServerVersions, type MatrixClient, PendingEventOrdering } from "../client.ts";
 import { TypedReEmitter } from "../ReEmitter.ts";
 import { RelationType } from "../@types/event.ts";
 import { type IThreadBundledRelationship, MatrixEvent, MatrixEventEvent } from "./event.ts";
@@ -66,6 +66,29 @@ export function determineFeatureSupport(stable: boolean, unstable: boolean): Fea
     } else {
         return FeatureSupport.None;
     }
+}
+
+/** @internal */
+export function getThreadSupport({ versions, unstable_features }: IServerVersions): {
+    threads: FeatureSupport;
+    list: FeatureSupport;
+    fwdPagination: FeatureSupport;
+} {
+    if (versions?.includes("v1.4")) {
+        return {
+            threads: FeatureSupport.Stable,
+            list: FeatureSupport.Stable,
+            fwdPagination: FeatureSupport.Stable,
+        };
+    }
+
+    const support = (feature: string): FeatureSupport =>
+        determineFeatureSupport(!!unstable_features?.[`${feature}.stable`], !!unstable_features?.[feature]);
+    return {
+        threads: support("org.matrix.msc3440"),
+        list: support("org.matrix.msc3856"),
+        fwdPagination: support("org.matrix.msc3715"),
+    };
 }
 
 /**
@@ -685,7 +708,15 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
         }
         await this.processRootEventPromise;
 
-        if (!this.initialEventsFetched) {
+        // Fetching initial events replaces cached ones, so wait until the server has answered.
+        const serverAnswered =
+            this.initialEventsFetched ||
+            !this.client.usingStoredVersions ||
+            (await this.client.getVersions().then(
+                () => true,
+                () => false,
+            ));
+        if (serverAnswered && !this.initialEventsFetched) {
             if (this.initalEventFetchProm) {
                 await this.initalEventFetchProm;
             } else {

@@ -21,7 +21,7 @@ import { type IEvent, type MatrixEvent } from "../models/event.ts";
 import { type Filter } from "../filter.ts";
 import { type RoomSummary } from "../models/room-summary.ts";
 import { type IMinimalEvent, type IRooms, type ISyncResponse } from "../sync-accumulator.ts";
-import { type IStartClientOpts } from "../client.ts";
+import { type IStoredClientOpts } from "../client.ts";
 import { type IStateEventWithRoomId } from "../@types/search.ts";
 import { type IndexedToDeviceBatch, type ToDeviceBatchWithTxnId } from "../models/ToDeviceMessage.ts";
 import { type EventEmitterEvents } from "../models/typed-event-emitter.ts";
@@ -231,9 +231,9 @@ export interface IStore {
 
     clearOutOfBandMembers(roomId: string): Promise<void>;
 
-    getClientOptions(): Promise<IStartClientOpts | undefined>;
+    getClientOptions(): Promise<IStoredClientOpts | undefined>;
 
-    storeClientOptions(options: IStartClientOpts): Promise<void>;
+    storeClientOptions(options: IStoredClientOpts): Promise<void>;
 
     getPendingEvents(roomId: string): Promise<Partial<IEvent>[]>;
 

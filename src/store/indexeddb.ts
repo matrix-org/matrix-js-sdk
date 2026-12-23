@@ -321,7 +321,8 @@ export class IndexedDBStore extends MemoryStore {
         return this.backend.clearOutOfBandMembers(roomId);
     }, "clearOutOfBandMembers");
 
-    public getClientOptions = this.degradable((): Promise<IStoredClientOpts | undefined> => {
+    public getClientOptions = this.degradable(async (): Promise<IStoredClientOpts | undefined> => {
+        await this.startupPromise; // startClient may be called before startup has finished
         return this.backend.getClientOptions();
     }, "getClientOptions");
 

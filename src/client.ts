@@ -203,8 +203,8 @@ import { MAIN_ROOM_TIMELINE, ReceiptType } from "./@types/read_receipts.ts";
 import { type MSC3575SlidingSyncRequest, type MSC3575SlidingSyncResponse, type SlidingSync } from "./sliding-sync.ts";
 import { SlidingSyncSdk } from "./sliding-sync-sdk.ts";
 import {
-    determineFeatureSupport,
     FeatureSupport,
+    getThreadSupport,
     Thread,
     THREAD_RELATION_TYPE,
     ThreadFilterType,
@@ -555,7 +555,10 @@ export interface IStartClientOpts {
     unstableMSC4429SyncUserProfileFields?: string[];
 }
 
-export interface IStoredClientOpts extends IStartClientOpts {}
+export interface IStoredClientOpts extends IStartClientOpts {
+    /** The last /versions response, used to start the next session. */
+    serverVersions?: IServerVersions;
+}
 
 export const GET_LOGIN_TOKEN_CAPABILITY = new NamespacedValue(
     "m.get_login_token",
@@ -1306,6 +1309,10 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     // Promise to a response of the server's /versions response
     // TODO: This should expire: https://github.com/matrix-org/matrix-js-sdk/issues/1020
     protected serverVersionsPromise?: Promise<IServerVersions>;
+    private serverVersions?: IServerVersions;
+
+    /** @internal */
+    public usingStoredVersions = false;
 
     protected turnServers: ITurnServer[] = [];
     protected turnServersExpiry = 0;
@@ -1515,11 +1522,25 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
 
         try {
-            await this.getVersions();
+            // Restore saved rooms without waiting for the server to report its versions again.
+            const storedVersions = !this.serverVersions && (await this.store.getClientOptions())?.serverVersions;
+            const storedSupport = storedVersions && (await buildFeatureSupportMap(storedVersions));
+            if (storedVersions && storedSupport && !this.serverVersions) {
+                this.serverVersions = storedVersions;
+                this.canSupport = storedSupport;
+                this.usingStoredVersions = true;
+            }
+            const knownVersions = this.serverVersions;
+            if (knownVersions) {
+                // Save the fresh response, but keep thread support fixed until the next start.
+                this.getVersions()
+                    .then(() => (this.clientRunning ? this.storeClientOptions() : undefined))
+                    .catch((e) => this.logger.warn("Failed to update the stored server versions", e));
+            }
 
             // This should be done with `canSupport`
             // TODO: https://github.com/vector-im/element-web/issues/23643
-            const { threads, list, fwdPagination } = await this.doesServerSupportThread();
+            const { threads, list, fwdPagination } = getThreadSupport(knownVersions ?? (await this.getVersions()));
             Thread.setServerSideSupport(threads);
             Thread.setServerSideListSupport(list);
             Thread.setServerSideFwdPaginationSupport(fwdPagination);
@@ -6366,6 +6387,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
                 obj[key] = value;
                 return obj;
             }, {});
+        if (this.serverVersions) serializableOpts.serverVersions = this.serverVersions;
         return this.store.storeClientOptions(serializableOpts);
     }
 
@@ -6615,6 +6637,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
         const serverVersions = await this.serverVersionsPromise;
         this.canSupport = await buildFeatureSupportMap(serverVersions);
+        this.serverVersions = serverVersions;
+        this.usingStoredVersions = false;
 
         return serverVersions;
     }
@@ -6667,37 +6691,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         list: FeatureSupport;
         fwdPagination: FeatureSupport;
     }> {
-        if (await this.isVersionSupported("v1.4")) {
-            return {
-                threads: FeatureSupport.Stable,
-                list: FeatureSupport.Stable,
-                fwdPagination: FeatureSupport.Stable,
-            };
-        }
-
-        try {
-            const [threadUnstable, threadStable, listUnstable, listStable, fwdPaginationUnstable, fwdPaginationStable] =
-                await Promise.all([
-                    this.doesServerSupportUnstableFeature("org.matrix.msc3440"),
-                    this.doesServerSupportUnstableFeature("org.matrix.msc3440.stable"),
-                    this.doesServerSupportUnstableFeature("org.matrix.msc3856"),
-                    this.doesServerSupportUnstableFeature("org.matrix.msc3856.stable"),
-                    this.doesServerSupportUnstableFeature("org.matrix.msc3715"),
-                    this.doesServerSupportUnstableFeature("org.matrix.msc3715.stable"),
-                ]);
-
-            return {
-                threads: determineFeatureSupport(threadStable, threadUnstable),
-                list: determineFeatureSupport(listStable, listUnstable),
-                fwdPagination: determineFeatureSupport(fwdPaginationStable, fwdPaginationUnstable),
-            };
-        } catch {
-            return {
-                threads: FeatureSupport.None,
-                list: FeatureSupport.None,
-                fwdPagination: FeatureSupport.None,
-            };
-        }
+        return getThreadSupport(await this.getVersions());
     }
 
     /**
@@ -6875,6 +6869,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         this.http.opts.accessToken = token;
         // The /versions response can vary for different users so clear the cache
         this.serverVersionsPromise = undefined;
+        this.serverVersions = undefined;
     }
 
     /**

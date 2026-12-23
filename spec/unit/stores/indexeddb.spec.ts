@@ -103,6 +103,24 @@ describe("IndexedDBStore", () => {
         expect(store.backend).toBeInstanceOf(LocalIndexedDBStoreBackend);
     });
 
+    it("should wait for startup before reading stored client options", async () => {
+        const options = { serverVersions: { versions: ["v1.4"], unstable_features: {} } };
+        const indexedDB = new IDBFactory();
+        const writer = new IndexedDBStore({ indexedDB });
+        await writer.startup();
+        await writer.storeClientOptions(options);
+        await writer.destroy();
+
+        const store = new IndexedDBStore({ indexedDB });
+        const degraded = vi.fn();
+        store.on("degraded", degraded);
+        const startup = store.startup();
+        const [stored] = await Promise.all([store.getClientOptions(), startup]);
+        await store.destroy();
+        expect(stored).toEqual(options);
+        expect(degraded).not.toHaveBeenCalled();
+    });
+
     it("should handle failed queries", async () => {
         const store = new IndexedDBStore({
             indexedDB: indexedDB,
