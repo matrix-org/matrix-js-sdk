@@ -82,6 +82,14 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
      */
     private serverBackupInfo: KeyBackupInfo | null | undefined = undefined;
 
+    /**
+     * Incremented whenever this client creates or deletes a backup on the server.
+     *
+     * A backup check that started before such a change may have fetched backup info that is now out of date, so it
+     * uses this to tell that it must not act on its result.
+     */
+    private backupChangeCount = 0;
+
     private activeBackupVersion: string | null = null;
     private stopped = false;
 
@@ -338,15 +346,26 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
      */
     private async doCheckKeyBackup(backupInfo?: KeyBackupInfo | null | undefined): Promise<KeyBackupCheck | null> {
         this.logger.debug("Checking key backup status...");
+        // If we create or delete a backup while this check is waiting, the backup info it has is out of date. It must
+        // then leave the cached info and the enabled backup alone, because the newer change has already set them.
+        const changeCountAtStart = this.backupChangeCount;
+        const isOutdated = (): boolean => {
+            if (this.backupChangeCount === changeCountAtStart) return false;
+            this.logger.debug("Backup was created or deleted during the key backup check: ignoring its result");
+            return true;
+        };
+
         try {
             if (!backupInfo) {
                 backupInfo = await this.requestKeyBackupVersion();
             }
         } catch (e) {
+            if (isOutdated()) return null;
             this.logger.warn("Error checking for active key backup", e);
             this.serverBackupInfo = undefined;
             return null;
         }
+        if (isOutdated()) return null;
         this.checkedForBackup = true;
         this.serverBackupInfo = backupInfo;
 
@@ -363,6 +382,7 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
         }
 
         const trustInfo = await this.isKeyBackupTrusted(backupInfo);
+        if (isOutdated()) return null;
 
         // Per the spec, we should enable key upload if either (a) the backup is signed by a trusted key, or
         // (b) the public key matches the private decryption key that we have received from 4S.
@@ -620,7 +640,7 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
      * @returns a KeyBackupCreationInfo - All information related to the backup.
      */
     public async setupKeyBackup(signObject: (authData: AuthData) => Promise<void>): Promise<KeyBackupCreationInfo> {
-        // Wait for any active call to `checkKeyBackupAndEnable` to complete, to avoid racing with it
+        // Wait for any active call to `checkKeyBackupAndEnable` to complete, to avoid racing with it.
         if (this.keyBackupCheckInProgress) {
             await this.keyBackupCheckInProgress;
         }
@@ -669,6 +689,7 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
 
         // saveBackupDecryptionKey emits KeyBackupDecryptionKeyCached. Cache and
         // enable the created backup first so listeners observe the new version.
+        this.backupChangeCount++;
         this.serverBackupInfo = backupInfo;
         this.checkedForBackup = true;
         await this.enableOrSwitchKeyBackup(backupInfo, await this.getActiveBackupVersion());
@@ -711,6 +732,7 @@ export class RustBackupManager extends TypedEventEmitter<RustBackupCryptoEvents,
         await this.http.authedRequest<void>(Method.Delete, path, undefined, undefined, {
             prefix: ClientPrefix.V3,
         });
+        this.backupChangeCount++;
         // If the backup we are deleting is the active one, we need to disable the key backup and to have the local properties reset
         if (this.activeBackupVersion === version) {
             this.serverBackupInfo = null;
