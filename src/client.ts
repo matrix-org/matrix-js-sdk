@@ -3070,11 +3070,13 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         this.assertNoLocalEchoReference(event);
 
         let cancelled: boolean;
-        this.eventsBeingEncrypted.add(event.getId()!);
+        // A remote echo can replace the event ID while we await encryption.
+        const localEventId = event.getId()!;
+        this.eventsBeingEncrypted.add(localEventId);
         try {
             await this.encryptEventIfNeeded(event, room ?? undefined);
         } finally {
-            cancelled = !this.eventsBeingEncrypted.delete(event.getId()!);
+            cancelled = !this.eventsBeingEncrypted.delete(localEventId);
         }
 
         if (cancelled) {
