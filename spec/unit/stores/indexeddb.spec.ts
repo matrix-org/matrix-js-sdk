@@ -656,6 +656,27 @@ describe("IndexedDBStore", () => {
             expect(await (await openStore()).getSavedSyncToken()).toBeUndefined();
         });
 
+        it.each(["before", "after"])("keeps the saved token when a save fails %s the close event", async (when) => {
+            const db = (store.backend as LocalIndexedDBStoreBackend)["db"]!;
+            const fireClose = () => db.onclose!(new Event("close"));
+            const error = new DOMException("Connection to Indexed Database server lost", "UnknownError");
+            if (when === "before") {
+                const transaction = vi.spyOn(db, "transaction").mockImplementationOnce(() => {
+                    db.close();
+                    throw error;
+                });
+                onTestFinished(() => transaction.mockRestore());
+            } else {
+                db.close();
+                fireClose();
+            }
+
+            await store.save(true);
+            if (when === "before") fireClose();
+            expect(degraded).toHaveBeenCalledWith(when === "before" ? error : expect.any(Error));
+            expect(await (await openStore()).getSavedSyncToken()).toBe("saved");
+        });
+
         it("degrades on an aborted client options write", async () => {
             await store.storeClientOptions({ lazyLoadMembers: true });
             abortNextPut();
