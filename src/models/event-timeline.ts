@@ -168,23 +168,6 @@ export class EventTimeline {
     }
 
     /**
-     * Creates an independent timeline, inheriting the directional state from this timeline.
-     *
-     * @param direction -   EventTimeline.BACKWARDS to get the state at the
-     *   start of the timeline; EventTimeline.FORWARDS to get the state at the end
-     *   of the timeline.
-     *
-     * @returns the new timeline
-     */
-    public fork(direction: Direction): EventTimeline {
-        const forkState = this.getState(direction);
-        const timeline = new EventTimeline(this.eventTimelineSet);
-        timeline.startState = forkState?.clone();
-        timeline.endState = forkState?.clone();
-        return timeline;
-    }
-
-    /**
      * Get the ID of the room for this timeline
      * @returns room ID
      */
