@@ -20,8 +20,9 @@ import {
     ConnectionError,
     createClient,
     EventStatus,
+    EventType,
     type MatrixClient,
-    type MatrixEvent,
+    MatrixEvent,
     MsgType,
     PendingEventOrdering,
     Room,
@@ -156,6 +157,41 @@ describe("MatrixClient event send ordering", () => {
         await vi.advanceTimersByTimeAsync(2000);
         await flush();
         expect(sentBodies).toEqual(["A", "B", "C"]);
+    });
+
+    it("returns the event ID when its remote echo arrives during a retry's encryption lookup", async () => {
+        room.hasEncryptionStateEvent = () => false;
+        const retryLookup = Promise.withResolvers<boolean>();
+        mockCrypto.isEncryptionEnabledInRoom.mockResolvedValueOnce(false).mockReturnValueOnce(retryLookup.promise);
+        sendResponses["A"] = () => {
+            delete sendResponses["A"];
+            return Promise.reject(new TypeError("Failed to fetch"));
+        };
+
+        const content = { msgtype: MsgType.Text, body: "A" } as const;
+        const sending = client.sendEvent(roomId, EventType.RoomMessage, content);
+        await flush();
+        await vi.advanceTimersByTimeAsync(2000);
+        await flush();
+        expect(mockCrypto.isEncryptionEnabledInRoom).toHaveBeenCalledTimes(2);
+        expect(sentBodies).toEqual([]);
+
+        const [localEcho] = room.getPendingEvents();
+        const remoteEcho = new MatrixEvent({
+            event_id: "$A",
+            type: EventType.RoomMessage,
+            room_id: roomId,
+            sender: userId,
+            content,
+            unsigned: { transaction_id: localEcho.getTxnId() },
+        });
+        await room.addLiveEvents([remoteEcho], { addToState: false });
+        expect(localEcho.getId()).toBe("$A");
+
+        retryLookup.resolve(false);
+        await expect(sending).resolves.toEqual({ event_id: "$A" });
+        expect(sentBodies).toEqual(["A"]);
+        expect(localEcho.status).toBeNull();
     });
 
     it("sends events in order when encrypting an earlier event hits a connection error", async () => {
