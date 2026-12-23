@@ -1258,32 +1258,11 @@ export class MatrixEvent extends TypedEventEmitter<MatrixEventEmittedEvents, Mat
         this._replacingEvent = null;
         // we attempt to replicate what we would see from the server if
         // the event had been redacted before we saw it.
-        //
-        // The server removes (most of) the content of the event, and adds a
-        // "redacted_because" key to the unsigned section containing the
-        // redacted event.
-        if (!this.event.unsigned) {
-            this.event.unsigned = {};
-        }
-        this.event.unsigned.redacted_because = redactionEvent.event as IEvent;
-
-        for (const key in this.event) {
-            if (this.event.hasOwnProperty(key) && !REDACT_KEEP_KEYS.has(key)) {
-                delete this.event[key as keyof IEvent];
-            }
-        }
+        redactEventJson(this.event, redactionEvent.event as IEvent);
 
         // If the event is encrypted prune the decrypted bits
         if (this.isEncrypted()) {
             this.clearEvent = undefined;
-        }
-
-        const keeps = this.getType() in REDACT_KEEP_CONTENT_MAP ? REDACT_KEEP_CONTENT_MAP[this.getType()] : {};
-        const content = this.getContent();
-        for (const key in content) {
-            if (content.hasOwnProperty(key) && !keeps[key]) {
-                delete content[key];
-            }
         }
 
         // If the redacted event was in a thread (but not thread root), move it
@@ -1852,3 +1831,33 @@ const REDACT_KEEP_CONTENT_MAP: Record<string, Record<string, 1>> = {
         users_default: 1,
     },
 } as const;
+
+/**
+ * Change raw event JSON, in place, to what the server serves once the event is redacted: remove (most of) its keys
+ * and content, and add the redaction as `redacted_because` in its unsigned section.
+ *
+ * @param event - the JSON of the event that was redacted
+ * @param redactionEvent - the JSON of the event that redacted it
+ *
+ * @internal
+ */
+export function redactEventJson(event: Partial<IEvent>, redactionEvent: IEvent): void {
+    if (!event.unsigned) {
+        event.unsigned = {};
+    }
+    event.unsigned.redacted_because = redactionEvent;
+
+    for (const key in event) {
+        if (event.hasOwnProperty(key) && !REDACT_KEEP_KEYS.has(key)) {
+            delete event[key as keyof IEvent];
+        }
+    }
+
+    const keeps = event.type && event.type in REDACT_KEEP_CONTENT_MAP ? REDACT_KEEP_CONTENT_MAP[event.type] : {};
+    const content = event.content ?? {};
+    for (const key in content) {
+        if (content.hasOwnProperty(key) && !keeps[key]) {
+            delete content[key];
+        }
+    }
+}

@@ -238,6 +238,64 @@ describe("SyncAccumulator", function () {
         expect(output.timeline.prev_batch).toEqual("pinned_to_51");
     });
 
+    describe("redactions", () => {
+        function threadReply() {
+            const reply = msg("alice", "reply");
+            return Object.freeze({
+                ...reply,
+                content: Object.freeze({
+                    ...reply.content,
+                    "m.relates_to": { rel_type: "m.thread", event_id: "$root" },
+                }),
+            });
+        }
+
+        function redactionOf(eventId: string) {
+            return { ...msg("bob", ""), type: "m.room.redaction", content: {}, redacts: eventId };
+        }
+
+        it("should store a redacted event as the server serves it", () => {
+            const reply = threadReply();
+            const redaction = redactionOf(reply.event_id);
+            sa.accumulate(syncSkeleton({ timeline: { events: [reply], prev_batch: "a" } }));
+            sa.accumulate(syncSkeleton({ timeline: { events: [redaction], prev_batch: "b" } }));
+
+            expect(sa.getJSON().roomsData.join["!foo:bar"].timeline.events).toEqual([
+                {
+                    event_id: reply.event_id,
+                    origin_server_ts: reply.origin_server_ts,
+                    sender: reply.sender,
+                    type: reply.type,
+                    content: {},
+                    unsigned: { redacted_because: redaction },
+                },
+                redaction,
+            ]);
+        });
+
+        it("should redact events in a saved sync that was stored with them unredacted", () => {
+            const reply = threadReply();
+            const redaction = redactionOf(reply.event_id);
+            sa.accumulate(syncSkeleton({ timeline: { events: [reply, redaction], prev_batch: "a" } }), true);
+
+            const [storedReply] = sa.getJSON().roomsData.join["!foo:bar"].timeline.events;
+            expect(storedReply.content).toEqual({});
+            expect(storedReply.unsigned?.redacted_because).toEqual(redaction);
+        });
+
+        it("should keep the age of a redacted event", () => {
+            const reply = { ...threadReply(), unsigned: { age: 100 } };
+            vi.spyOn(globalThis.Date, "now").mockReturnValue(1000);
+            sa.accumulate(syncSkeleton({ timeline: { events: [reply], prev_batch: "a" } }));
+            vi.spyOn(globalThis.Date, "now").mockReturnValue(1500);
+            sa.accumulate(syncSkeleton({ timeline: { events: [redactionOf(reply.event_id)], prev_batch: "b" } }));
+            vi.spyOn(globalThis.Date, "now").mockReturnValue(2000);
+
+            const [storedReply] = sa.getJSON().roomsData.join["!foo:bar"].timeline.events;
+            expect(storedReply.unsigned?.age).toEqual(1100);
+        });
+    });
+
     it("should drop typing notifications", () => {
         const res = syncSkeleton({
             ephemeral: {
