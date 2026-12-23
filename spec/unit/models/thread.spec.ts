@@ -738,6 +738,74 @@ describe("Thread", () => {
     });
 
     describe("initial events fetch", () => {
+        let previousSupport: FeatureSupport;
+
+        beforeEach(() => {
+            previousSupport = Thread.hasServerSideSupport;
+            Thread.setServerSideSupport(FeatureSupport.Stable);
+        });
+
+        afterEach(() => {
+            Thread.setServerSideSupport(previousSupport);
+        });
+
+        /** A room whose new threads each have a reply, so each fetches its initial events. */
+        function setUpRoom(): { client: MatrixClient; createThread: () => Thread } {
+            const myUserId = "@alice:example.org";
+            const client = new TestClient(myUserId, "DEVICE", "ACCESS_TOKEN", undefined, {
+                timelineSupport: false,
+            }).client;
+            client.supportsThreads = vi.fn().mockReturnValue(true);
+            const room = new Room("!room:z", client, myUserId, {
+                pendingEventOrdering: PendingEventOrdering.Detached,
+            });
+            vi.spyOn(client, "getRoom").mockReturnValue(room);
+            const roots = new Map<string, MatrixEvent>();
+            vi.spyOn(client, "fetchRoomEvent").mockImplementation(
+                async (_roomId, eventId) => roots.get(eventId)!.event,
+            );
+
+            const createThread = (): Thread => {
+                const root = mkMessage({ room: room.roomId, user: myUserId, msg: "Root", event: true });
+                roots.set(root.getId()!, root);
+                const reply = mkMessage({
+                    room: room.roomId,
+                    user: myUserId,
+                    msg: "Reply",
+                    relatesTo: { rel_type: THREAD_RELATION_TYPE.name, event_id: root.getId()! },
+                    event: true,
+                });
+                root.setUnsigned({
+                    "m.relations": {
+                        [THREAD_RELATION_TYPE.name]: {
+                            count: 1,
+                            current_user_participated: true,
+                            latest_event: reply.event,
+                        },
+                    },
+                });
+                return room.createThread(root.getId()!, root, [], false);
+            };
+            return { client, createThread };
+        }
+
+        it("fetches the initial events again after they failed to load", async () => {
+            const { client, createThread } = setUpRoom();
+            vi.spyOn(client, "paginateEventTimeline")
+                .mockRejectedValueOnce(new Error("Network error"))
+                .mockResolvedValue(true);
+            const thread = createThread();
+            await sleep(0);
+            expect(thread.initialEventsFetched).toBe(false);
+
+            // The next update, such as a new reply, tries again
+            thread.addEvents([], false);
+            await sleep(0);
+
+            expect(client.paginateEventTimeline).toHaveBeenCalledTimes(2);
+            expect(thread.initialEventsFetched).toBe(true);
+        });
+
         it("fetches the initial events of at most 3 threads at a time", async () => {
             const previousSupport = Thread.hasServerSideSupport;
             Thread.setServerSideSupport(FeatureSupport.Stable);
@@ -797,6 +865,42 @@ describe("Thread", () => {
             } finally {
                 Thread.setServerSideSupport(previousSupport);
             }
+        });
+
+        describe("fetchInitialEvents", () => {
+            it.each([
+                ["waiting for a free slot", false],
+                ["not asked for a slot yet", true],
+            ])("fetches them without waiting for other threads, for a thread %s", async (_, beforeAsking) => {
+                const { client, createThread } = setUpRoom();
+                const pending: (() => void)[] = [];
+                vi.spyOn(client, "paginateEventTimeline").mockImplementation(
+                    () => new Promise((resolve) => pending.push(() => resolve(true))),
+                );
+                // Three threads take every slot
+                for (let i = 0; i < 3; i++) createThread();
+                const opened = createThread();
+                if (!beforeAsking) await sleep(0);
+
+                const fetched = opened.fetchInitialEvents();
+                await sleep(0);
+
+                expect(client.paginateEventTimeline).toHaveBeenCalledTimes(4);
+                pending[3]();
+                await expect(fetched).resolves.toBe(true);
+                for (const finish of pending) finish();
+                await sleep(0);
+            });
+
+            it("tries again after they failed to load", async () => {
+                const { client, createThread } = setUpRoom();
+                vi.spyOn(client, "paginateEventTimeline").mockRejectedValue(new Error("Network error"));
+                const thread = createThread();
+
+                await expect(thread.fetchInitialEvents()).resolves.toBe(false);
+                vi.mocked(client.paginateEventTimeline).mockResolvedValue(true);
+                await expect(thread.fetchInitialEvents()).resolves.toBe(true);
+            });
         });
     });
 
