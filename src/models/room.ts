@@ -2696,7 +2696,9 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
             const redactId = event.event.redacts;
 
             // if we know about this event, redact its contents now.
-            const redactedEvent = redactId ? this.findEventById(redactId) : undefined;
+            const redactedEvent = redactId
+                ? (this.findEventById(redactId) ?? this.relations.findChildEventById(redactId))
+                : undefined;
             if (redactId) {
                 try {
                     this.stickyEvents.handleRedaction(redactedEvent || redactId);
@@ -2871,7 +2873,7 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
                 const redactId = event.event.redacts;
                 let redactedEvent = this.pendingEventList.find((e) => e.getId() === redactId);
                 if (!redactedEvent && redactId) {
-                    redactedEvent = this.findEventById(redactId);
+                    redactedEvent = this.findEventById(redactId) ?? this.relations.findChildEventById(redactId);
                 }
                 if (redactedEvent) {
                     redactedEvent.markLocallyRedacted(event);
