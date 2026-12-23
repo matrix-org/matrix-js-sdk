@@ -1171,6 +1171,8 @@ export type ClientEventHandlerMap = {
     [ClientEvent.TurnServersError]: (error: Error, fatal: boolean) => void;
     [ClientEvent.RtcTransportsUpdated]: (transports: Transport[]) => void;
     /**
+     * Fires when a user's extended profile changes, either from a sync update or when this client
+     * changes our own extended profile.
      *
      * @param userId - the user ID of the profile which was updated
      * @param profile - the updated profile information
@@ -7851,6 +7853,9 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     /**
      * Set a property on your *extended* profile.
      *
+     * Once the server accepts the change, it is written to the local profile cache and
+     * {@link ClientEvent.UserProfileUpdate} is emitted, so the change is visible before it arrives via sync.
+     *
      * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
      * @param key The key of the property to set.
      * @param value The value to set on the property.
@@ -7872,10 +7877,15 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
                 prefix: await this.getExtendedProfileRequestPrefix(),
             },
         );
+
+        await this.applyOwnProfileUpdate({ [key]: value } as SyncUserProfile);
     }
 
     /**
      * Delete a property on your *extended* profile.
+     *
+     * Once the server accepts the change, it is written to the local profile cache and
+     * {@link ClientEvent.UserProfileUpdate} is emitted, so the change is visible before it arrives via sync.
      *
      * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
      * @param key The key of the property to delete.
@@ -7897,11 +7907,18 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
                 prefix: await this.getExtendedProfileRequestPrefix(),
             },
         );
+
+        // Cache the deleted key as null rather than removing it, as sync does, so that reading it back
+        // is answered from the cache instead of going to the server.
+        await this.applyOwnProfileUpdate({ [key]: null });
     }
 
     /**
      * Update multiple properties on your *extended* profile. This will
      * merge with any existing keys.
+     *
+     * Once the server accepts the change, the merged profile is written to the local profile cache and
+     * {@link ClientEvent.UserProfileUpdate} is emitted, so the change is visible before it arrives via sync.
      *
      * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
      * @param profile The profile object to merge with the existing profile.
@@ -7915,7 +7932,7 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
         const userId = this.getUserId();
 
-        return this.http.authedRequest(
+        const mergedProfile = await this.http.authedRequest<Record<string, unknown>>(
             Method.Patch,
             utils.encodeUri("/profile/$userId", { $userId: userId }),
             {},
@@ -7924,11 +7941,17 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
                 prefix: await this.getExtendedProfileRequestPrefix(),
             },
         );
+
+        await this.applyOwnProfileUpdate(mergedProfile as SyncUserProfile);
+        return mergedProfile;
     }
 
     /**
      * Set multiple properties on your *extended* profile. This will completely
      * replace the existing profile, removing any unspecified keys.
+     *
+     * Once the server accepts the change, it replaces the local profile cache and
+     * {@link ClientEvent.UserProfileUpdate} is emitted, so the change is visible before it arrives via sync.
      *
      * @see https://github.com/tcpipuk/matrix-spec-proposals/blob/main/proposals/4133-extended-profiles.md
      * @param profile The profile object to set.
@@ -7950,6 +7973,29 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
                 prefix: await this.getExtendedProfileRequestPrefix(),
             },
         );
+
+        await this.applyOwnProfileUpdate(profile as SyncUserProfile, true);
+    }
+
+    /**
+     * Apply a change to our own extended profile that the server has already accepted: write it to the
+     * local profile cache and emit {@link ClientEvent.UserProfileUpdate}, as a sync update would.
+     *
+     * Failures to update the cache are logged rather than thrown, since the change itself succeeded.
+     *
+     * @param update The profile keys that changed. A key set to null has been deleted.
+     * @param replace If true, `update` is the whole profile and replaces the cached one. Otherwise it is
+     *     merged into the cached profile.
+     */
+    private async applyOwnProfileUpdate(update: SyncUserProfile, replace = false): Promise<void> {
+        const userId = this.getSafeUserId();
+        try {
+            const existing = replace ? undefined : await this.store.getUserProfile(userId);
+            await this.store.storeUserProfiles(new Map([[userId, { ...existing, ...update }]]));
+        } catch (e) {
+            this.logger.warn("Failed to update cached profile after changing own extended profile", e);
+        }
+        this.emit(ClientEvent.UserProfileUpdate, userId, update);
     }
 
     /**
