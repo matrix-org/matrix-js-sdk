@@ -1633,6 +1633,26 @@ export class Room extends ReadReceipt<RoomEmittedEvents, RoomEventHandlerMap> {
     }
 
     /**
+     * Get the IDs of the root events of the threads that have unread notifications, i.e. a total or highlight count
+     * above zero, as {@link hasThreadUnreadNotification} counts them. This includes threads that are not loaded in
+     * the room (yet), see {@link getThread}: the counts come from the server, whether or not the thread itself was
+     * fetched.
+     *
+     * Use {@link getThreadUnreadNotificationCount} to get the counts, and listen to
+     * {@link RoomEvent.UnreadNotifications} for changes.
+     * @returns the root event IDs, in no particular order
+     */
+    public getThreadIdsWithUnreadNotifications(): string[] {
+        const threadIds: string[] = [];
+        for (const [threadId, notification] of this.threadNotifications) {
+            if ((notification.highlight ?? 0) > 0 || (notification.total ?? 0) > 0) {
+                threadIds.push(threadId);
+            }
+        }
+        return threadIds;
+    }
+
+    /**
      * Swet one of the notification count for a thread
      * @param threadId - the root event ID
      * @param type - The type of notification count to get. default: 'total'
