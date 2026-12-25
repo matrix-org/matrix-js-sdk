@@ -43,6 +43,15 @@ import type { X509SignerResult } from "@matrix-org/matrix-sdk-crypto-wasm";
  */
 
 /**
+ * Discriminated delivery result returned by {@link CryptoApi.requestMissingSecretsIfNeeded}.
+ */
+export type RequestMissingSecretsResult =
+    | { status: "no_missing_secrets" }
+    | { status: "queued"; requestCount: number }
+    | { status: "transmitted"; transmittedCount: number }
+    | { status: "failed"; transmittedCount: number; failedCount: number; error: string };
+
+/**
  * The options to start device dehydration.
  */
 export interface StartDehydrationOpts {
@@ -335,6 +344,18 @@ export interface CryptoApi {
      * @param deviceId - ID of the device to be signed.
      */
     crossSignDevice(deviceId: string): Promise<void>;
+
+    /**
+     * Request any missing local secrets (such as private cross-signing keys and the Megolm backup decryption key)
+     * from this user's other verified devices via encrypted `m.secret.request` to-device events.
+     *
+     * Returns a discriminated delivery result so callers can distinguish:
+     * - `no_missing_secrets`: nothing needed to be requested
+     * - `queued`: request(s) were generated and remain queued for outgoing processing
+     * - `transmitted`: all generated `m.secret.request` to-device requests completed HTTP delivery and `markRequestAsSent`
+     * - `failed`: one or more generated requests failed transmission (or outgoing processing stopped) and remain retryable
+     */
+    requestMissingSecretsIfNeeded(): Promise<RequestMissingSecretsResult>;
 
     /**
      * Checks whether cross signing:

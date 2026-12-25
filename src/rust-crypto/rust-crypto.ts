@@ -63,6 +63,7 @@ import {
     EventShieldReason,
     type GeneratedSecretStorageKey,
     type ImportRoomKeysOpts,
+    type RequestMissingSecretsResult,
     ImportRoomKeyStage,
     type KeyBackupCheck,
     type KeyBackupInfo,
@@ -1888,6 +1889,97 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
         this.outgoingRequestsManager.doProcessOutgoingRequests().catch((e) => {
             this.logger.warn("onSyncCompleted: Error processing outgoing requests", e);
         });
+    }
+
+    /**
+     * Implementation of {@link CryptoApi#requestMissingSecretsIfNeeded}.
+     */
+    public async requestMissingSecretsIfNeeded(): Promise<RequestMissingSecretsResult> {
+        const olmMachine = this.getOlmMachineOrThrow();
+        const before = await olmMachine.outgoingRequests();
+        const preExistingIds = new Set<string>();
+        for (const req of before) {
+            if (req instanceof RustSdkCryptoJs.ToDeviceRequest && req.event_type === "m.secret.request" && req.id) {
+                preExistingIds.add(req.id);
+            }
+        }
+
+        const outcomes = new Map<string, { ok: true } | { ok: false; error: unknown }>();
+        const unsubscribe = this.outgoingRequestsManager.observeSecretRequests((outcome) => {
+            if (!preExistingIds.has(outcome.requestId)) {
+                outcomes.set(outcome.requestId, outcome.ok ? { ok: true } : { ok: false, error: outcome.error });
+            }
+        });
+
+        try {
+            const generated = await olmMachine.requestMissingSecretsIfNeeded();
+            if (!generated) {
+                return { status: "no_missing_secrets" };
+            }
+
+            const after = await olmMachine.outgoingRequests();
+            const generatedIds = new Set<string>();
+            for (const req of after) {
+                if (
+                    req instanceof RustSdkCryptoJs.ToDeviceRequest &&
+                    req.event_type === "m.secret.request" &&
+                    req.id &&
+                    !preExistingIds.has(req.id)
+                ) {
+                    generatedIds.add(req.id);
+                }
+            }
+
+            try {
+                await this.outgoingRequestsManager.doProcessOutgoingRequests();
+            } catch (e) {
+                const transmittedCount = [...outcomes.values()].filter((o) => o.ok).length;
+                return {
+                    status: "failed",
+                    transmittedCount,
+                    failedCount: Math.max(1, generatedIds.size - transmittedCount),
+                    error: e instanceof Error ? e.message : String(e),
+                };
+            }
+
+            let transmittedCount = 0;
+            let failedCount = 0;
+            let firstError: string | undefined;
+            for (const id of generatedIds) {
+                const outcome = outcomes.get(id);
+                if (outcome?.ok) {
+                    transmittedCount += 1;
+                } else if (outcome && !outcome.ok) {
+                    failedCount += 1;
+                    if (!firstError) {
+                        firstError = outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+                    }
+                }
+            }
+
+            if (failedCount > 0) {
+                return {
+                    status: "failed",
+                    transmittedCount,
+                    failedCount,
+                    error: firstError ?? "One or more secret requests failed to transmit and remain retryable.",
+                };
+            }
+            if (generatedIds.size > 0 && transmittedCount === generatedIds.size) {
+                return { status: "transmitted", transmittedCount };
+            }
+            if (generatedIds.size > 0 && transmittedCount > 0 && transmittedCount < generatedIds.size) {
+                return {
+                    status: "failed",
+                    transmittedCount,
+                    failedCount: generatedIds.size - transmittedCount,
+                    error: "Some secret requests could not be transmitted and remain retryable.",
+                };
+            }
+            return { status: "queued", requestCount: Math.max(1, generatedIds.size) };
+        } finally {
+            unsubscribe();
+        }
     }
 
     /**

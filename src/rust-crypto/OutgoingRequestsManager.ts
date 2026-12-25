@@ -14,11 +14,21 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-import { type OlmMachine, type OutgoingRequest } from "@matrix-org/matrix-sdk-crypto-wasm";
+import { type OlmMachine, type OutgoingRequest, ToDeviceRequest } from "@matrix-org/matrix-sdk-crypto-wasm";
 
 import { type OutgoingRequestProcessor } from "./OutgoingRequestProcessor.ts";
 import { type Logger } from "../logger.ts";
 import { logDuration } from "../utils.ts";
+
+/**
+ * Outcome emitted for a single `m.secret.request` to-device outgoing request
+ * processed by {@link OutgoingRequestsManager}.
+ */
+export type SecretRequestOutcome =
+    | { requestId: string; ok: true }
+    | { requestId: string; ok: false; error: unknown };
+
+type SecretRequestObserver = (outcome: SecretRequestOutcome) => void;
 
 /**
  * OutgoingRequestsManager: responsible for processing outgoing requests from the OlmMachine.
@@ -27,6 +37,9 @@ import { logDuration } from "../utils.ts";
 export class OutgoingRequestsManager {
     /** whether {@link stop} has been called */
     private stopped = false;
+
+    /** Request-scoped observers notified when `m.secret.request` to-device requests finish. */
+    private readonly secretRequestObservers = new Set<SecretRequestObserver>();
 
     /** whether {@link outgoingRequestLoop} is currently running */
     private outgoingRequestLoopRunning = false;
@@ -120,6 +133,27 @@ export class OutgoingRequestsManager {
     }
 
     /**
+     * Subscribe to per-request outcomes for `m.secret.request` to-device requests
+     * processed by this manager. Returns an unsubscribe function.
+     */
+    public observeSecretRequests(observer: SecretRequestObserver): () => void {
+        this.secretRequestObservers.add(observer);
+        return () => {
+            this.secretRequestObservers.delete(observer);
+        };
+    }
+
+    private emitSecretRequestOutcome(outcome: SecretRequestOutcome): void {
+        for (const observer of this.secretRequestObservers) {
+            try {
+                observer(outcome);
+            } catch (e) {
+                this.logger.warn("Error in secret request observer", e);
+            }
+        }
+    }
+
+    /**
      * Make a single request to `olmMachine.outgoingRequests` and do the corresponding requests.
      */
     private async processOutgoingRequests(): Promise<void> {
@@ -130,12 +164,20 @@ export class OutgoingRequestsManager {
         let successes = 0;
         for (const request of outgoingRequests) {
             if (this.stopped) return;
+            const isSecretRequest =
+                request instanceof ToDeviceRequest && request.event_type === "m.secret.request" && Boolean(request.id);
             try {
                 await logDuration(this.logger, `Make outgoing request ${request.type}`, async () => {
                     await this.outgoingRequestProcessor.makeOutgoingRequest(request);
                     successes++;
                 });
+                if (isSecretRequest && request.id) {
+                    this.emitSecretRequestOutcome({ requestId: request.id, ok: true });
+                }
             } catch (e) {
+                if (isSecretRequest && request.id) {
+                    this.emitSecretRequestOutcome({ requestId: request.id, ok: false, error: e });
+                }
                 // as part of the loop we silently ignore errors, but log them.
                 // The rust sdk will retry the request later as it won't have been marked as sent.
                 this.logger.error(`Failed to process outgoing request ${request.type}: ${e}`);
