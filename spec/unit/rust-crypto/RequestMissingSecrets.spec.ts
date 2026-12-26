@@ -17,7 +17,10 @@ limitations under the License.
 import * as RustSdkCryptoJs from "@matrix-org/matrix-sdk-crypto-wasm";
 import { type Mocked } from "vitest";
 
-import { MarkRequestAsSentError, type OutgoingRequestProcessor } from "../../../src/rust-crypto/OutgoingRequestProcessor";
+import {
+    MarkRequestAsSentError,
+    type OutgoingRequestProcessor,
+} from "../../../src/rust-crypto/OutgoingRequestProcessor";
 import { OutgoingRequestsManager, type SecretRequestOutcome } from "../../../src/rust-crypto/OutgoingRequestsManager";
 import { RustCrypto } from "../../../src/rust-crypto/rust-crypto";
 import { type RequestMissingSecretsResult } from "../../../src/crypto-api";
@@ -79,9 +82,7 @@ describe("OutgoingRequestsManager secret request outcome reporting", () => {
         const httpErr = new Error("sendToDevice HTTP 503");
         const ackErr = new MarkRequestAsSentError(new Error("IndexedDB quota exceeded"));
         olmMachine.outgoingRequests.mockResolvedValueOnce([httpFailReq, ackFailReq]).mockResolvedValueOnce([]);
-        processor.makeOutgoingRequest
-            .mockRejectedValueOnce(httpErr)
-            .mockRejectedValueOnce(ackErr);
+        processor.makeOutgoingRequest.mockRejectedValueOnce(httpErr).mockRejectedValueOnce(ackErr);
 
         const outcomes: SecretRequestOutcome[] = [];
         const unsubscribe = manager.observeSecretRequests((o) => outcomes.push(o));
@@ -253,10 +254,7 @@ describe("RustCrypto.requestMissingSecretsIfNeeded", () => {
             expect(result.acknowledgementFailedCount).toBe(1);
             expect(result.pendingCount).toBe(0);
             expect(
-                result.transmittedCount +
-                    result.failedCount +
-                    result.acknowledgementFailedCount +
-                    result.pendingCount,
+                result.transmittedCount + result.failedCount + result.acknowledgementFailedCount + result.pendingCount,
             ).toBe(result.requestCount);
         }
     });
