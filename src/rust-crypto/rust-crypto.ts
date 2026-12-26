@@ -1891,32 +1891,65 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
         });
     }
 
+    /** Serializes overlapping calls to {@link requestMissingSecretsIfNeeded} for exact ID correlation. */
+    private requestMissingSecretsLock: Promise<void> = Promise.resolve();
+
     /**
      * Implementation of {@link CryptoApi#requestMissingSecretsIfNeeded}.
      */
     public async requestMissingSecretsIfNeeded(): Promise<RequestMissingSecretsResult> {
-        const olmMachine = this.getOlmMachineOrThrow();
-        const before = await olmMachine.outgoingRequests();
-        const preExistingIds = new Set<string>();
-        for (const req of before) {
-            if (req instanceof RustSdkCryptoJs.ToDeviceRequest && req.event_type === "m.secret.request" && req.id) {
-                preExistingIds.add(req.id);
-            }
-        }
+        let releaseLock!: () => void;
+        const previousLock = this.requestMissingSecretsLock;
+        this.requestMissingSecretsLock = new Promise<void>((resolve) => {
+            releaseLock = resolve;
+        });
+        await previousLock;
 
-        const outcomes = new Map<string, { ok: true } | { ok: false; error: unknown }>();
+        try {
+            return await this.executeRequestMissingSecretsIfNeeded();
+        } finally {
+            releaseLock();
+        }
+    }
+
+    private async executeRequestMissingSecretsIfNeeded(): Promise<RequestMissingSecretsResult> {
+        const olmMachine = this.getOlmMachineOrThrow();
+
+        // Register the observer BEFORE snapshotting/generating requests so a concurrent
+        // sync-triggered background loop can never process a newly generated request
+        // before this invocation observes its outcome.
+        const preExistingIds = new Set<string>();
+        const observedOutcomes = new Map<
+            string,
+            { ok: true } | { ok: false; stage: "transmission" | "acknowledgement"; error: unknown }
+        >();
+        let snapshotted = false;
+
         const unsubscribe = this.outgoingRequestsManager.observeSecretRequests((outcome) => {
-            if (!preExistingIds.has(outcome.requestId)) {
-                outcomes.set(outcome.requestId, outcome.ok ? { ok: true } : { ok: false, error: outcome.error });
+            if (snapshotted && !preExistingIds.has(outcome.requestId)) {
+                observedOutcomes.set(
+                    outcome.requestId,
+                    outcome.ok ? { ok: true } : { ok: false, stage: outcome.stage, error: outcome.error },
+                );
             }
         });
 
         try {
+            const before = await olmMachine.outgoingRequests();
+            for (const req of before) {
+                if (req instanceof RustSdkCryptoJs.ToDeviceRequest && req.event_type === "m.secret.request" && req.id) {
+                    preExistingIds.add(req.id);
+                }
+            }
+            snapshotted = true;
+
             const generated = await olmMachine.requestMissingSecretsIfNeeded();
             if (!generated) {
                 return { status: "no_missing_secrets" };
             }
 
+            // Combine IDs still in the queue with IDs already picked up and reported
+            // by a concurrent sync-triggered outgoing processing pass.
             const after = await olmMachine.outgoingRequests();
             const generatedIds = new Set<string>();
             for (const req of after) {
@@ -1929,54 +1962,160 @@ export class RustCrypto extends TypedEventEmitter<CryptoEvents, CryptoEventHandl
                     generatedIds.add(req.id);
                 }
             }
+            for (const observedId of observedOutcomes.keys()) {
+                if (!preExistingIds.has(observedId)) {
+                    generatedIds.add(observedId);
+                }
+            }
 
+            let loopError: string | undefined;
             try {
                 await this.outgoingRequestsManager.doProcessOutgoingRequests();
             } catch (e) {
-                const transmittedCount = [...outcomes.values()].filter((o) => o.ok).length;
-                return {
-                    status: "failed",
-                    transmittedCount,
-                    failedCount: Math.max(1, generatedIds.size - transmittedCount),
-                    error: e instanceof Error ? e.message : String(e),
-                };
+                loopError = e instanceof Error ? e.message : String(e);
+            }
+
+            // Reconcile any newly observed outcomes reported during doProcessOutgoingRequests()
+            for (const observedId of observedOutcomes.keys()) {
+                if (!preExistingIds.has(observedId)) {
+                    generatedIds.add(observedId);
+                }
             }
 
             let transmittedCount = 0;
             let failedCount = 0;
-            let firstError: string | undefined;
+            let acknowledgementFailedCount = 0;
+            let pendingCount = 0;
+            let firstTransmissionError: string | undefined;
+            let firstAcknowledgementError: string | undefined;
+
             for (const id of generatedIds) {
-                const outcome = outcomes.get(id);
+                const outcome = observedOutcomes.get(id);
                 if (outcome?.ok) {
                     transmittedCount += 1;
                 } else if (outcome && !outcome.ok) {
-                    failedCount += 1;
-                    if (!firstError) {
-                        firstError = outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+                    if (outcome.stage === "acknowledgement") {
+                        acknowledgementFailedCount += 1;
+                        if (!firstAcknowledgementError) {
+                            firstAcknowledgementError =
+                                outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+                        }
+                    } else {
+                        failedCount += 1;
+                        if (!firstTransmissionError) {
+                            firstTransmissionError =
+                                outcome.error instanceof Error ? outcome.error.message : String(outcome.error);
+                        }
                     }
+                } else {
+                    pendingCount += 1;
                 }
             }
 
-            if (failedCount > 0) {
+            const requestCount = generatedIds.size;
+            if (requestCount === 0) {
+                if (loopError) {
+                    return {
+                        status: "failed",
+                        requestCount: 1,
+                        transmittedCount: 0,
+                        failedCount: 1,
+                        acknowledgementFailedCount: 0,
+                        pendingCount: 0,
+                        error: loopError,
+                    };
+                }
+                return {
+                    status: "queued",
+                    requestCount: 1,
+                    transmittedCount: 0,
+                    failedCount: 0,
+                    acknowledgementFailedCount: 0,
+                    pendingCount: 1,
+                };
+            }
+
+            if (transmittedCount === requestCount) {
+                return {
+                    status: "transmitted",
+                    requestCount,
+                    transmittedCount,
+                    failedCount: 0,
+                    acknowledgementFailedCount: 0,
+                    pendingCount: 0,
+                };
+            }
+
+            if (loopError && failedCount === 0 && acknowledgementFailedCount === 0 && transmittedCount === 0) {
                 return {
                     status: "failed",
+                    requestCount,
+                    transmittedCount: 0,
+                    failedCount: pendingCount,
+                    acknowledgementFailedCount: 0,
+                    pendingCount: 0,
+                    error: loopError,
+                };
+            }
+
+            if (transmittedCount > 0) {
+                const error = firstTransmissionError ?? firstAcknowledgementError ?? loopError;
+                return {
+                    status: "partial",
+                    requestCount,
                     transmittedCount,
                     failedCount,
-                    error: firstError ?? "One or more secret requests failed to transmit and remain retryable.",
+                    acknowledgementFailedCount,
+                    pendingCount,
+                    ...(error ? { error } : {}),
                 };
             }
-            if (generatedIds.size > 0 && transmittedCount === generatedIds.size) {
-                return { status: "transmitted", transmittedCount };
+
+            if (acknowledgementFailedCount > 0 && failedCount === 0 && pendingCount === 0) {
+                return {
+                    status: "acknowledgement_failed",
+                    requestCount,
+                    transmittedCount: 0,
+                    failedCount: 0,
+                    acknowledgementFailedCount,
+                    pendingCount: 0,
+                    error: firstAcknowledgementError ?? "HTTP sendToDevice succeeded, but markRequestAsSent failed.",
+                };
             }
-            if (generatedIds.size > 0 && transmittedCount > 0 && transmittedCount < generatedIds.size) {
+
+            if (failedCount > 0 && acknowledgementFailedCount === 0 && pendingCount === 0) {
                 return {
                     status: "failed",
-                    transmittedCount,
-                    failedCount: generatedIds.size - transmittedCount,
-                    error: "Some secret requests could not be transmitted and remain retryable.",
+                    requestCount,
+                    transmittedCount: 0,
+                    failedCount,
+                    acknowledgementFailedCount: 0,
+                    pendingCount: 0,
+                    error: firstTransmissionError ?? "Secret request transmission failed and remains retryable.",
                 };
             }
-            return { status: "queued", requestCount: Math.max(1, generatedIds.size) };
+
+            if (failedCount === 0 && acknowledgementFailedCount === 0 && pendingCount === requestCount) {
+                return {
+                    status: "queued",
+                    requestCount,
+                    transmittedCount: 0,
+                    failedCount: 0,
+                    acknowledgementFailedCount: 0,
+                    pendingCount,
+                };
+            }
+
+            const error = firstTransmissionError ?? firstAcknowledgementError ?? loopError;
+            return {
+                status: "partial",
+                requestCount,
+                transmittedCount,
+                failedCount,
+                acknowledgementFailedCount,
+                pendingCount,
+                ...(error ? { error } : {}),
+            };
         } finally {
             unsubscribe();
         }

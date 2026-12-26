@@ -44,12 +44,55 @@ import type { X509SignerResult } from "@matrix-org/matrix-sdk-crypto-wasm";
 
 /**
  * Discriminated delivery result returned by {@link CryptoApi.requestMissingSecretsIfNeeded}.
+ *
+ * For all non-`no_missing_secrets` outcomes, the following invariant holds:
+ * `requestCount === transmittedCount + failedCount + acknowledgementFailedCount + pendingCount`.
  */
 export type RequestMissingSecretsResult =
     | { status: "no_missing_secrets" }
-    | { status: "queued"; requestCount: number }
-    | { status: "transmitted"; transmittedCount: number }
-    | { status: "failed"; transmittedCount: number; failedCount: number; error: string };
+    | {
+          status: "queued";
+          requestCount: number;
+          transmittedCount: 0;
+          failedCount: 0;
+          acknowledgementFailedCount: 0;
+          pendingCount: number;
+      }
+    | {
+          status: "transmitted";
+          requestCount: number;
+          transmittedCount: number;
+          failedCount: 0;
+          acknowledgementFailedCount: 0;
+          pendingCount: 0;
+      }
+    | {
+          status: "partial";
+          requestCount: number;
+          transmittedCount: number;
+          failedCount: number;
+          acknowledgementFailedCount: number;
+          pendingCount: number;
+          error?: string;
+      }
+    | {
+          status: "acknowledgement_failed";
+          requestCount: number;
+          transmittedCount: number;
+          failedCount: number;
+          acknowledgementFailedCount: number;
+          pendingCount: number;
+          error: string;
+      }
+    | {
+          status: "failed";
+          requestCount: number;
+          transmittedCount: number;
+          failedCount: number;
+          acknowledgementFailedCount: number;
+          pendingCount: number;
+          error: string;
+      };
 
 /**
  * The options to start device dehydration.
@@ -349,11 +392,13 @@ export interface CryptoApi {
      * Request any missing local secrets (such as private cross-signing keys and the Megolm backup decryption key)
      * from this user's other verified devices via encrypted `m.secret.request` to-device events.
      *
-     * Returns a discriminated delivery result so callers can distinguish:
+     * Returns a discriminated delivery result accounting for every generated request:
      * - `no_missing_secrets`: nothing needed to be requested
-     * - `queued`: request(s) were generated and remain queued for outgoing processing
+     * - `queued`: request(s) were generated and remain pending outgoing processing
      * - `transmitted`: all generated `m.secret.request` to-device requests completed HTTP delivery and `markRequestAsSent`
-     * - `failed`: one or more generated requests failed transmission (or outgoing processing stopped) and remain retryable
+     * - `acknowledgement_failed`: HTTP delivery succeeded for request(s), but local `markRequestAsSent` failed
+     * - `partial`: mixed outcomes across multiple generated requests
+     * - `failed`: HTTP transmission failed (or outgoing processing stopped) and requests remain retryable
      */
     requestMissingSecretsIfNeeded(): Promise<RequestMissingSecretsResult>;
 

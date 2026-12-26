@@ -16,7 +16,7 @@ limitations under the License.
 
 import { type OlmMachine, type OutgoingRequest, ToDeviceRequest } from "@matrix-org/matrix-sdk-crypto-wasm";
 
-import { type OutgoingRequestProcessor } from "./OutgoingRequestProcessor.ts";
+import { MarkRequestAsSentError, type OutgoingRequestProcessor } from "./OutgoingRequestProcessor.ts";
 import { type Logger } from "../logger.ts";
 import { logDuration } from "../utils.ts";
 
@@ -26,7 +26,7 @@ import { logDuration } from "../utils.ts";
  */
 export type SecretRequestOutcome =
     | { requestId: string; ok: true }
-    | { requestId: string; ok: false; error: unknown };
+    | { requestId: string; ok: false; stage: "transmission" | "acknowledgement"; error: unknown };
 
 type SecretRequestObserver = (outcome: SecretRequestOutcome) => void;
 
@@ -176,7 +176,8 @@ export class OutgoingRequestsManager {
                 }
             } catch (e) {
                 if (isSecretRequest && request.id) {
-                    this.emitSecretRequestOutcome({ requestId: request.id, ok: false, error: e });
+                    const stage = e instanceof MarkRequestAsSentError ? "acknowledgement" : "transmission";
+                    this.emitSecretRequestOutcome({ requestId: request.id, ok: false, stage, error: e });
                 }
                 // as part of the loop we silently ignore errors, but log them.
                 // The rust sdk will retry the request later as it won't have been marked as sent.
