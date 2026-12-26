@@ -47,6 +47,20 @@ import { UnstablePrefix as DehydrationUnstablePrefix } from "./DehydratedDeviceM
  *
  * @internal
  */
+/**
+ * Error thrown when an outgoing request's HTTP transmission succeeded,
+ * but local {@link OlmMachine.markRequestAsSent} acknowledgement failed.
+ */
+export class MarkRequestAsSentError extends Error {
+    public readonly originalError: unknown;
+
+    public constructor(originalError: unknown) {
+        super(originalError instanceof Error ? originalError.message : String(originalError));
+        this.name = "MarkRequestAsSentError";
+        this.originalError = originalError;
+    }
+}
+
 export class OutgoingRequestProcessor {
     public constructor(
         private readonly logger: Logger,
@@ -119,7 +133,7 @@ export class OutgoingRequestProcessor {
                 ) {
                     this.logger.debug(`Ignoring error '${e.message}': client is likely shutting down`);
                 } else {
-                    throw e;
+                    throw new MarkRequestAsSentError(e);
                 }
             }
         } else {
