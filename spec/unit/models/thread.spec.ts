@@ -206,6 +206,38 @@ describe("Thread", () => {
             });
             expect(thread.hasUserReadEvent(client.getUserId()!, events.at(-1)!.getId() ?? "")).toBe(false);
         });
+
+        it("considers a new reply unread when the user has never sent a threaded receipt in the room", () => {
+            // Given a room where we have only ever sent an unthreaded receipt
+            const freshRoom = new Room("!fresh:localhost", client, myUserId);
+            vi.spyOn(client, "getRoom").mockReturnValue(freshRoom);
+            freshRoom.addReceipt(
+                new MatrixEvent({
+                    type: "m.receipt",
+                    room_id: freshRoom.roomId,
+                    content: {
+                        "$root:localhost": {
+                            [ReceiptType.Read]: {
+                                [myUserId]: { ts: 200 },
+                            },
+                        },
+                    },
+                }),
+            );
+
+            // When someone else replies in a thread after that receipt
+            const { thread, events } = mkThread({
+                room: freshRoom,
+                client,
+                authorId: "@alice:example.org",
+                participantUserIds: ["@alice:example.org"],
+                length: 2,
+                ts: 1000,
+            });
+
+            // Then the reply is unread: nothing says we have seen it
+            expect(thread.hasUserReadEvent(myUserId, events.at(-1)!.getId()!)).toBe(false);
+        });
     });
 
     describe("getEventReadUpTo", () => {

@@ -893,7 +893,10 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
             // sent in the room (suggesting that it was sent before the user started
             // using a client that supported threaded read receipts), we want to
             // consider this thread as read.
-            const beforeFirstThreadedReceipt = lastReply.getTs() < this.room.getOldestThreadedReceiptTs();
+            // Only applies once we have sent a threaded receipt: before that, oldestThreadedReceiptTs is Infinity.
+            const oldestThreadedReceiptTs = this.room.getOldestThreadedReceiptTs();
+            const beforeFirstThreadedReceipt =
+                oldestThreadedReceiptTs !== Infinity && lastReply.getTs() < oldestThreadedReceiptTs;
             const lastReplyId = lastReply.getId();
             // Some unsent events do not have an ID, we do not want to consider them read
             if (beforeFirstThreadedReceipt && lastReplyId) {
@@ -945,8 +948,10 @@ export class Thread extends ReadReceipt<ThreadEmittedEvents, ThreadEventHandlerM
             // first threaded receipt sent in that room. It is likely that it is
             // part of a thread that was created before MSC3771 was implemented.
             // Or before the last unthreaded receipt for the logged in user
+            // Only applies once we have sent a threaded receipt: before that, oldestThreadedReceiptTs is Infinity.
+            const oldestThreadedReceiptTs = this.room.getOldestThreadedReceiptTs();
             const beforeFirstThreadedReceipt =
-                (this.lastReply()?.getTs() ?? 0) < this.room.getOldestThreadedReceiptTs();
+                oldestThreadedReceiptTs !== Infinity && (this.lastReply()?.getTs() ?? 0) < oldestThreadedReceiptTs;
             const unthreadedReceiptTs = this.room.getLastUnthreadedReceiptFor(userId)?.ts ?? 0;
             const beforeLastUnthreadedReceipt = (this?.lastReply()?.getTs() ?? 0) < unthreadedReceiptTs;
             if (beforeFirstThreadedReceipt || beforeLastUnthreadedReceipt) {
