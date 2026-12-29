@@ -677,6 +677,15 @@ export class MatrixEvent extends TypedEventEmitter<MatrixEventEmittedEvents, Mat
     }
 
     /**
+     * Replace the content that is sent over the wire. For encrypted events, this leaves the decrypted content alone.
+     *
+     * @internal
+     */
+    public replaceWireContent(content: IContent): void {
+        this.event.content = content;
+    }
+
+    /**
      * Get the event ID of the thread head
      */
     public get threadRootId(): string | undefined {
