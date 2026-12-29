@@ -1218,6 +1218,31 @@ type SendDelayedEventParams = SendEventParams &
         }
     >;
 
+/**
+ * Describes an event that is about to be sent, for an {@link EventContentTransform}.
+ */
+export interface EventContentTransformInput {
+    /** The ID of the room the event is being sent to. */
+    readonly roomId: string;
+    /** The type of the event. For encrypted events, this is the type from before encryption. */
+    readonly type: string;
+    /**
+     * The content that is about to be sent. This is not a copy, so it must not be modified: the caller may use the same
+     * object again, for example to send it to another room.
+     */
+    readonly content: IContent;
+}
+
+/**
+ * A callback which can replace the content of an event that is about to be sent.
+ * See {@link MatrixClient#registerEventContentTransform} and
+ * {@link MatrixClient#registerEncryptedEventContentTransform}.
+ *
+ * @param event - The event that is about to be sent.
+ * @returns The content to send instead.
+ */
+export type EventContentTransform = (event: EventContentTransformInput) => IContent;
+
 const SSO_ACTION_PARAM = new UnstableValue("action", "org.matrix.msc3824.action");
 
 /**
@@ -1344,6 +1369,20 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
     public cachedRtcTransports: PollingCachedValue<Transport[]>;
     protected cachedWellKnown: PollingCachedValue<IClientWellKnown>;
+
+    /** Transforms applied, in order, to the content given to {@link sendEvent}, before any encryption. */
+    private readonly eventContentTransforms: EventContentTransform[] = [];
+    /** Transforms applied, in order, to the `m.room.encrypted` content of outgoing events. */
+    private readonly encryptedEventContentTransforms: EventContentTransform[] = [];
+    /**
+     * When transforming events after encryption, we first add them to this weak set.
+     * When all the transforms are successfully applied, we remove that event from the weak set.
+     * If any one of the transforms fail, the event is not sent. Maintaining this weak set gives
+     * us the opportunity to retry the transform when the send is retried.
+     *
+     * See {@link encryptEventIfNeeded}
+     */
+    private readonly eventsAwaitingEncryptedTransforms = new WeakSet<MatrixEvent>();
 
     public constructor(opts: IMatrixClientCreateOpts) {
         super();
@@ -2808,6 +2847,53 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
     }
 
     /**
+     * Register a transform for the content of events sent with {@link sendEvent} (and the helpers built on it, such as
+     * {@link sendMessage}). It runs before the local echo is created and before any encryption, so in encrypted rooms
+     * its changes are encrypted.
+     *
+     * It does not run for state events, redactions, delayed events or sticky events, nor when an event is resent.
+     *
+     * Transforms run in the order they were registered, each receiving the result of the previous one. If one throws,
+     * the event is not sent and the promise returned by {@link sendEvent} rejects.
+     *
+     * @param transform - Receives the event, and returns the content to send.
+     * @returns A function that unregisters this transform.
+     */
+    public registerEventContentTransform(transform: EventContentTransform): () => void {
+        return this.registerTransform(this.eventContentTransforms, transform);
+    }
+
+    /**
+     * Register a transform for the `m.room.encrypted` content of outgoing room events, run just after encryption.
+     *
+     * **Warning:** anything this adds is sent outside the encrypted payload, so it is readable by the homeserver.
+     * Transforms should keep the existing fields, without which recipients cannot decrypt the event.
+     *
+     * Transforms run in the order they were registered, each receiving the result of the previous one. If one throws,
+     * the event is not sent. They do not run for state events, or for events which are sent unencrypted.
+     *
+     * @param transform - Receives the event with its encrypted content, and returns the encrypted content to send.
+     * @returns A function that unregisters this transform.
+     */
+    public registerEncryptedEventContentTransform(transform: EventContentTransform): () => void {
+        return this.registerTransform(this.encryptedEventContentTransforms, transform);
+    }
+
+    /**
+     * Register implementation for both {@link registerEventContentTransform} and {@link registerEncryptedEventContentTransform}.
+     * @param transforms Which array the transform is added to.
+     * @param transform The transform function.
+     * @returns A function to unregister.
+     */
+    private registerTransform(transforms: EventContentTransform[], transform: EventContentTransform): () => void {
+        transforms.push(transform);
+        return () => {
+            const index = transforms.indexOf(transform);
+            if (index !== -1) transforms.splice(index, 1);
+        };
+    }
+
+    /**
      * Send a Matrix timeline event.
      * @param roomId The room to send to.
      * @param eventType The event type.
@@ -2853,6 +2939,16 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         }
 
         this.addThreadRelationIfNeeded(content, threadId, roomId);
+        try {
+            // Copy the array, as a transform may unregister itself, which would make us skip the next one.
+            content = [...this.eventContentTransforms].reduce(
+                (current, transform) => transform({ roomId, type: eventType, content: current }),
+                content,
+            );
+        } catch (e) {
+            // Rejected promise instead of throw so that sendEvent.catch also handles this error.
+            return Promise.reject(e);
+        }
         return this.sendCompleteEvent({ roomId, threadId, eventObject: { type: eventType, content }, txnId });
     }
 
@@ -3118,7 +3214,14 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
         // If the room is unknown, we cannot encrypt for it
         if (!room) return;
 
-        if (!(await this.shouldEncryptEventForRoom(event, room))) return;
+        if (!(await this.shouldEncryptEventForRoom(event, room))) {
+            // If this is a resend of an event which was encrypted, but then failed
+            // to be transformed, retry the transforms.
+            if (this.eventsAwaitingEncryptedTransforms.has(event)) {
+                this.applyEncryptedEventContentTransforms(event, room);
+            }
+            return;
+        }
 
         if (!this.cryptoBackend && this.usingExternalCrypto) {
             // The client has opted to allow sending messages to encrypted
@@ -3133,6 +3236,24 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
 
         if (updatePendingStatus) this.updatePendingEventStatus(room, event, EventStatus.ENCRYPTING);
         await this.cryptoBackend.encryptEvent(event, room);
+        this.eventsAwaitingEncryptedTransforms.add(event);
+        this.applyEncryptedEventContentTransforms(event, room);
+    }
+
+    /**
+     * Applies the registered encrypted event transforms on this event.
+     */
+    private applyEncryptedEventContentTransforms(event: MatrixEvent, room: Room): void {
+        if (this.encryptedEventContentTransforms.length > 0) {
+            event.replaceWireContent(
+                // Copied for the same reason as in `sendEvent`.
+                [...this.encryptedEventContentTransforms].reduce(
+                    (current, transform) => transform({ roomId: room.roomId, type: event.getType(), content: current }),
+                    event.getWireContent(),
+                ),
+            );
+        }
+        this.eventsAwaitingEncryptedTransforms.delete(event);
     }
 
     /**

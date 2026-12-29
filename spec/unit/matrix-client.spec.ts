@@ -25,6 +25,7 @@ import { logger } from "../../src/logger";
 import {
     ClientEvent,
     type IClientWellKnown,
+    type EventContentTransformInput,
     type IMatrixClientCreateOpts,
     type IServerVersions,
     type ITurnServerResponse,
@@ -187,6 +188,37 @@ describe("convertQueryDictToMap", () => {
         );
     });
 });
+
+/** The content of events encrypted by {@link mockEncryptedRoom}. */
+const encryptedContent = { algorithm: "m.megolm.v1.aes-sha2", ciphertext: "ciphertext" };
+
+type MockEncryptedRoom = {
+    mockRoom: Mocked<Pick<Room, "roomId" | "hasEncryptionStateEvent" | "addPendingEvent" | "updatePendingEvent">>;
+    mockCrypto: Mocked<CryptoBackend>;
+};
+
+/** Make the client see the given room as encrypted, with a crypto backend which encrypts to {@link encryptedContent}. */
+function mockEncryptedRoom(client: MatrixClient, roomId: string): MockEncryptedRoom {
+    const mockRoom = {
+        roomId,
+        hasEncryptionStateEvent: vi.fn().mockReturnValue(true),
+        addPendingEvent: vi.fn(),
+        updatePendingEvent: vi.fn(),
+        reEmitter: { reEmit: vi.fn() },
+    };
+    client.getRoom = (getRoomId) => {
+        expect(getRoomId).toEqual(roomId);
+        return mockRoom as unknown as Room;
+    };
+    const mockCrypto = {
+        encryptEvent: vi.fn().mockImplementation(async (event: MatrixEvent) => {
+            event.makeEncrypted(EventType.RoomMessageEncrypted, encryptedContent, "", "");
+        }),
+        stop: vi.fn(),
+    } as unknown as Mocked<CryptoBackend>;
+    client["cryptoBackend"] = mockCrypto;
+    return { mockRoom, mockCrypto };
+}
 
 describe("MatrixClient", function () {
     const userId = "@alice:bar";
@@ -882,6 +914,167 @@ describe("MatrixClient", function () {
         const body = "This is the body";
         const content = { body, msgtype: MsgType.Text } satisfies RoomMessageEventContent;
 
+        describe("content transforms", () => {
+            /** Expect one event to be sent, with the given type and content. */
+            function expectSend(txnId: string, eventType: string, expectBody: Record<string, any>): void {
+                httpLookups = [
+                    {
+                        method: "PUT",
+                        path: `/rooms/${encodeURIComponent(roomId)}/send/${eventType}/${txnId}`,
+                        data: { event_id: "$eventId:example.org" },
+                        expectBody,
+                    },
+                ];
+            }
+
+            it("applies content transforms in registration order", async () => {
+                const first = vi.fn(({ content: c }: EventContentTransformInput) => ({ ...c, order: ["first"] }));
+                const second = vi.fn(({ content: c }: EventContentTransformInput) => ({
+                    ...c,
+                    order: [...c.order, "second"],
+                }));
+                client.registerEventContentTransform(first);
+                client.registerEventContentTransform(second);
+
+                const txnId = client.makeTxnId();
+                expectSend(txnId, "m.room.message", { ...content, order: ["first", "second"] });
+                await client.sendEvent(roomId, EventType.RoomMessage, { ...content }, txnId);
+
+                expect(httpLookups).toHaveLength(0);
+                expect(first).toHaveBeenCalledExactlyOnceWith({ roomId, type: "m.room.message", content });
+            });
+
+            it("stops applying a transform once it is unregistered", async () => {
+                const unregister = client.registerEventContentTransform(({ content: c }) => ({ ...c, first: true }));
+                client.registerEventContentTransform(({ content: c }) => ({ ...c, second: true }));
+                unregister();
+                // Unregistering again must not remove the other transform.
+                unregister();
+
+                const txnId = client.makeTxnId();
+                expectSend(txnId, "m.room.message", { ...content, second: true });
+                await client.sendEvent(roomId, EventType.RoomMessage, { ...content }, txnId);
+                expect(httpLookups).toHaveLength(0);
+            });
+
+            it.each(["registerEventContentTransform", "registerEncryptedEventContentTransform"] as const)(
+                "%s: still applies later transforms if one unregisters itself",
+                async (method) => {
+                    mockEncryptedRoom(client, roomId);
+                    const unregister = client[method](({ content: c }) => {
+                        unregister();
+                        return c;
+                    });
+                    const later = vi.fn(({ content: c }: EventContentTransformInput) => c);
+                    client[method](later);
+
+                    const txnId = client.makeTxnId();
+                    expectSend(txnId, "m.room.encrypted", encryptedContent);
+                    await client.sendEvent(roomId, EventType.RoomMessage, { ...content }, txnId);
+                    expect(later).toHaveBeenCalledOnce();
+                },
+            );
+
+            it("rejects without sending the event if a transform throws", async () => {
+                client.registerEventContentTransform(() => {
+                    throw new Error("transform failed");
+                });
+                httpLookups = [];
+                await expect(client.sendEvent(roomId, EventType.RoomMessage, { ...content })).rejects.toThrow(
+                    "transform failed",
+                );
+            });
+
+            it("applies each kind of transform on its own side of encryption", async () => {
+                const { mockCrypto } = mockEncryptedRoom(client, roomId);
+                client.registerEventContentTransform(({ content: c }) => ({ ...c, inner: true }));
+                const encryptedTransform = vi.fn(({ content: c }: EventContentTransformInput) => ({
+                    ...c,
+                    outer: true,
+                }));
+                client.registerEncryptedEventContentTransform(encryptedTransform);
+
+                const txnId = client.makeTxnId();
+                expectSend(txnId, "m.room.encrypted", { ...encryptedContent, outer: true });
+                await client.sendEvent(roomId, EventType.RoomMessage, { ...content }, txnId);
+
+                expect(httpLookups).toHaveLength(0);
+                // The type is that of the event before it was encrypted.
+                expect(encryptedTransform).toHaveBeenCalledExactlyOnceWith({
+                    roomId,
+                    type: "m.room.message",
+                    content: encryptedContent,
+                });
+                // The decrypted content has the inner change, but not the outer one.
+                expect(mockCrypto.encryptEvent.mock.calls[0][0].getContent()).toEqual({ ...content, inner: true });
+            });
+
+            it("stops applying an encrypted transform once it is unregistered", async () => {
+                mockEncryptedRoom(client, roomId);
+                client.registerEncryptedEventContentTransform(({ content: c }) => ({ ...c, outer: true }))();
+
+                const txnId = client.makeTxnId();
+                expectSend(txnId, "m.room.encrypted", encryptedContent);
+                await client.sendEvent(roomId, EventType.RoomMessage, { ...content }, txnId);
+                expect(httpLookups).toHaveLength(0);
+            });
+
+            it("keeps transformed content, without transforming it again, when an event is resent", async () => {
+                const { mockCrypto } = mockEncryptedRoom(client, roomId);
+                const transform = vi.fn(({ content: c }: EventContentTransformInput) => ({ ...c, inner: true }));
+                const encryptedTransform = vi.fn(({ content: c }: EventContentTransformInput) => ({
+                    ...c,
+                    outer: true,
+                }));
+                client.registerEventContentTransform(transform);
+                client.registerEncryptedEventContentTransform(encryptedTransform);
+
+                const txnId = client.makeTxnId();
+                const expectBody = { ...encryptedContent, outer: true };
+                expectSend(txnId, "m.room.encrypted", expectBody);
+                httpLookups[0].error = { httpStatus: 500, errcode: "M_UNKNOWN" };
+                await expect(client.sendEvent(roomId, EventType.RoomMessage, { ...content }, txnId)).rejects.toThrow();
+
+                const event = mockCrypto.encryptEvent.mock.calls[0][0];
+                expectSend(txnId, "m.room.encrypted", expectBody);
+                await client.resendEvent(event, client.getRoom(roomId)!);
+
+                expect(httpLookups).toHaveLength(0);
+                expect(event.getContent()).toEqual({ ...content, inner: true });
+                expect(transform).toHaveBeenCalledOnce();
+                expect(encryptedTransform).toHaveBeenCalledOnce();
+            });
+
+            it("retries an encrypted transform which threw when the event is resent", async () => {
+                const { mockCrypto } = mockEncryptedRoom(client, roomId);
+                const transform = vi.fn(({ content: c }: EventContentTransformInput) => ({ ...c, outer: true }));
+                transform.mockImplementationOnce(() => {
+                    throw new Error("transform failed");
+                });
+                client.registerEncryptedEventContentTransform(transform);
+                const txnId = client.makeTxnId();
+                httpLookups = [];
+                await expect(client.sendEvent(roomId, EventType.RoomMessage, { ...content }, txnId)).rejects.toThrow(
+                    "transform failed",
+                );
+
+                expectSend(txnId, "m.room.encrypted", { ...encryptedContent, outer: true });
+                await client.resendEvent(mockCrypto.encryptEvent.mock.calls[0][0], client.getRoom(roomId)!);
+                expect(httpLookups).toHaveLength(0);
+                expect(mockCrypto.encryptEvent).toHaveBeenCalledOnce();
+            });
+
+            it("does not apply encrypted transforms to unencrypted events", async () => {
+                const transform = vi.fn(({ content: c }: EventContentTransformInput) => c);
+                client.registerEncryptedEventContentTransform(transform);
+
+                const txnId = client.makeTxnId();
+                expectSend(txnId, "m.room.message", content);
+                await client.sendEvent(roomId, EventType.RoomMessage, { ...content }, txnId);
+                expect(transform).not.toHaveBeenCalled();
+            });
+        });
+
         // eslint-disable-next-line @vitest/expect-expect
         it("overload without threadId works", async () => {
             const eventId = "$eventId:example.org";
@@ -1122,26 +1315,11 @@ describe("MatrixClient", function () {
         });
 
         describe("in an encrypted room", () => {
-            const encryptedContent = { algorithm: "m.megolm.v1.aes-sha2", ciphertext: "ciphertext" };
-            let mockRoom: Mocked<Pick<Room, "hasEncryptionStateEvent" | "updatePendingEvent">>;
-            let mockCrypto: Mocked<CryptoBackend>;
+            let mockRoom: MockEncryptedRoom["mockRoom"];
+            let mockCrypto: MockEncryptedRoom["mockCrypto"];
 
             beforeEach(() => {
-                mockRoom = {
-                    hasEncryptionStateEvent: vi.fn().mockReturnValue(true),
-                    updatePendingEvent: vi.fn(),
-                };
-                client.getRoom = (getRoomId) => {
-                    expect(getRoomId).toEqual(roomId);
-                    return mockRoom as unknown as Room;
-                };
-                mockCrypto = {
-                    encryptEvent: vi.fn().mockImplementation(async (event: MatrixEvent) => {
-                        event.makeEncrypted(EventType.RoomMessageEncrypted, encryptedContent, "", "");
-                    }),
-                    stop: vi.fn(),
-                } as unknown as Mocked<CryptoBackend>;
-                client["cryptoBackend"] = mockCrypto;
+                ({ mockRoom, mockCrypto } = mockEncryptedRoom(client, roomId));
             });
 
             it("encrypts a delayed message event", async () => {
