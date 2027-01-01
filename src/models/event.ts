@@ -31,6 +31,7 @@ import {
     UNSIGNED_THREAD_ID_FIELD,
     UNSIGNED_MEMBERSHIP_FIELD,
 } from "../@types/event.ts";
+import { isRecord } from "../@types/type-guards.ts";
 import { deepSortedObjectEntries, internaliseString } from "../utils.ts";
 import { type RoomMember } from "./room-member.ts";
 import { type Thread, THREAD_RELATION_TYPE, ThreadEvent, type ThreadEventHandlerMap } from "./thread.ts";
@@ -659,11 +660,10 @@ export class MatrixEvent extends TypedEventEmitter<MatrixEventEmittedEvents, Mat
     public getContent<T extends IContent = IContent>(): T {
         if (this._localRedactionEvent) {
             return {} as T;
-        } else if (this._replacingEvent) {
-            return this._replacingEvent.getContent()["m.new_content"] ?? {};
-        } else {
-            return this.getOriginalContent();
         }
+        // A bundled edit may still be decrypting or have no usable replacement content.
+        const replacement = this._replacingEvent?.getContent()["m.new_content"];
+        return isRecord(replacement) ? (replacement as T) : this.getOriginalContent();
     }
 
     /**
@@ -1545,7 +1545,18 @@ export class MatrixEvent extends TypedEventEmitter<MatrixEventEmittedEvents, Mat
     }
 
     public getServerAggregatedRelation<T>(relType: RelationType | string): T | undefined {
-        return this.getUnsigned()["m.relations"]?.[relType];
+        const relation = this.getUnsigned()["m.relations"]?.[relType];
+        // A malformed bundled edit must not replace the message or set a timestamp
+        // that prevents an earlier valid edit from being applied.
+        if (
+            relType === RelationType.Replace &&
+            relation?.content &&
+            relation.type !== EventType.RoomMessageEncrypted &&
+            !isRecord(relation.content["m.new_content"])
+        ) {
+            return undefined;
+        }
+        return relation;
     }
 
     /**

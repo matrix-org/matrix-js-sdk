@@ -49,6 +49,42 @@ describe("eventMapperFor", function () {
         client.stopClient();
     });
 
+    function mapWithBundledEdit(type: string): MatrixEvent {
+        const mapper = eventMapperFor(client, { decrypt: false });
+        return mapper({
+            type: "m.room.message",
+            sender: userId,
+            event_id: "$original",
+            content: { body: "original", msgtype: "m.text" },
+            unsigned: {
+                "m.relations": {
+                    "m.replace": {
+                        type,
+                        sender: userId,
+                        event_id: "$edit",
+                        origin_server_ts: 2000,
+                        content: {
+                            "m.relates_to": { rel_type: "m.replace", event_id: "$original" },
+                        },
+                    },
+                },
+            },
+        });
+    }
+
+    it("ignores a bundled edit without m.new_content", () => {
+        const event = mapWithBundledEdit("m.room.message");
+        expect(event.getContent().body).toBe("original");
+        expect(event.replacingEvent()).toBeNull();
+        expect(event.replacingEventId()).toBeUndefined();
+    });
+
+    it("keeps the original content visible while a bundled edit awaits decryption", () => {
+        const event = mapWithBundledEdit("m.room.encrypted");
+        expect(event.replacingEvent()?.getId()).toBe("$edit");
+        expect(event.getContent().body).toBe("original");
+    });
+
     it("should de-duplicate MatrixEvent instances by means of findEventById on the room object", async () => {
         const roomId = "!room:example.org";
         const room = new Room(roomId, client, userId);
