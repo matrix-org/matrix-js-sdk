@@ -17,6 +17,7 @@ limitations under the License.
 import { EventStatus, type IAggregatedRelation, type MatrixEvent, MatrixEventEvent } from "./event.ts";
 import { logger } from "../logger.ts";
 import { RelationType } from "../@types/event.ts";
+import { isRecord } from "../@types/type-guards.ts";
 import { TypedEventEmitter } from "./typed-event-emitter.ts";
 import { type MatrixClient } from "../client.ts";
 import { Room } from "./room.ts";
@@ -304,32 +305,39 @@ export class Relations extends TypedEventEmitter<RelationsEvent, EventHandlerMap
             return null;
         }
 
-        // the all-knowning server tells us that the event at some point had
-        // this timestamp for its replacement, so any following replacement should definitely not be less
+        // An edit bundled by the server may not have arrived on the timeline. Keep it
+        // as a candidate, but never bring back an edit removed from this collection.
         const replaceRelation = this.targetEvent.getServerAggregatedRelation<IAggregatedRelation>(RelationType.Replace);
-        const minTs = replaceRelation?.origin_server_ts;
-
-        const lastReplacement = this.getRelations().reduce<MatrixEvent | null>((last, event) => {
-            if (event.getSender() !== this.targetEvent!.getSender()) {
-                return last;
-            }
-            if (minTs && minTs > event.getTs()) {
-                return last;
-            }
-            if (last && last.getTs() > event.getTs()) {
-                return last;
-            }
-            return event;
-        }, null);
-
-        if (lastReplacement?.shouldAttemptDecryption() && this.client.getCrypto()) {
-            // Dirty but we are expecting to pass the cryptoBackend which is not accessible here
-            await lastReplacement.attemptDecryption(this.client.getCrypto() as CryptoBackend);
-        } else if (lastReplacement?.isBeingDecrypted()) {
-            await lastReplacement.getDecryptionPromise();
+        const bundledId = replaceRelation?.event_id;
+        const current = this.targetEvent.replacingEvent();
+        const edits = this.getRelations();
+        if (bundledId && current?.getId() === bundledId && !this.relationEventIds.has(bundledId)) {
+            edits.unshift(current);
         }
 
-        return lastReplacement;
+        const minTs = replaceRelation?.origin_server_ts;
+        const sender = this.targetEvent.getSender();
+        const candidates = edits
+            .filter((event) => event.getSender() === sender && (!minTs || event.getTs() >= minTs))
+            .sort((a, b) => a.getTs() - b.getTs());
+
+        // Try the newest edit first, retaining the last arrival for equal timestamps.
+        // Only after decryption can we tell whether an edit contains replacement content.
+        for (const event of candidates.reverse()) {
+            if (event.shouldAttemptDecryption()) {
+                const crypto = this.client.getCrypto();
+                if (!crypto) continue;
+                await event.attemptDecryption(crypto as CryptoBackend);
+            } else if (event.isBeingDecrypted()) {
+                await event.getDecryptionPromise();
+            }
+
+            if (isRecord(event.getContent()["m.new_content"])) {
+                return event;
+            }
+        }
+
+        return null;
     }
 
     /*

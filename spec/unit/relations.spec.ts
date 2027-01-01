@@ -275,7 +275,7 @@ describe("Relations", function () {
         expect(badlyEditedTopic.getContent().topic).toBe("topic");
     });
 
-    describe("m.replace async ordering", () => {
+    describe("m.replace", () => {
         const userId = "@bob:example.com";
         const roomId = "!room:example.com";
         const targetEventId = "$target";
@@ -302,11 +302,8 @@ describe("Relations", function () {
             });
         }
 
-        it("should not let a slow-decrypting older edit overwrite a newer one", async () => {
-            const room = new Room(roomId, new TestClient(userId).client, userId);
-            const relations = new Relations("m.replace", "m.room.message", room);
-
-            const targetEvent = new MatrixEvent({
+        function makeTargetEvent(): MatrixEvent {
+            return new MatrixEvent({
                 sender: userId,
                 type: "m.room.message",
                 event_id: targetEventId,
@@ -314,6 +311,94 @@ describe("Relations", function () {
                 origin_server_ts: 1000,
                 content: { body: "original", msgtype: "m.text" },
             });
+        }
+
+        it("ignores an edit without m.new_content instead of blanking the original", async () => {
+            const relations = new Relations("m.replace", "m.room.message", new TestClient(userId).client);
+            const target = makeTargetEvent();
+            const edit = makeEditEvent("$invalid", 2000);
+            delete edit.getContent()["m.new_content"];
+            const replaced = vi.fn();
+            target.on(MatrixEventEvent.Replaced, replaced);
+
+            await relations.setTargetEvent(target);
+            await relations.addEvent(edit);
+
+            expect(target.getContent()).toEqual({ body: "original", msgtype: "m.text" });
+            expect(target.replacingEvent()).toBeNull();
+            expect(replaced).not.toHaveBeenCalled();
+        });
+
+        it("finds the newest valid edit even when a newer malformed edit arrived first", async () => {
+            const relations = new Relations("m.replace", "m.room.message", new TestClient(userId).client);
+            const target = makeTargetEvent();
+            const invalid = makeEditEvent("$invalid", 4000);
+            delete invalid.getContent()["m.new_content"];
+            const valid = makeEditEvent("$valid", 3000);
+            await relations.addEvent(invalid);
+            await relations.addEvent(valid);
+            await relations.addEvent(makeEditEvent("$oldest", 2000));
+            await relations.setTargetEvent(target);
+
+            expect(target.replacingEvent()).toBe(valid);
+            expect(target.getContent().body).toBe("edited $valid");
+        });
+
+        it("does not displace a valid bundled edit with a malformed live edit", async () => {
+            const relations = new Relations("m.replace", "m.room.message", new TestClient(userId).client);
+            const target = makeTargetEvent();
+            const bundled = makeEditEvent("$bundled", 2000);
+            target.setUnsigned({ "m.relations": { "m.replace": bundled.event } });
+            target.makeReplaced(bundled);
+            const invalid = makeEditEvent("$invalid", 3000);
+            delete invalid.getContent()["m.new_content"];
+            await relations.addEvent(invalid);
+            await relations.setTargetEvent(target);
+
+            expect(target.getContent().body).toBe("edited $bundled");
+
+            // Once the edit itself arrives and is removed, it must not be restored from the bundle.
+            await relations.addEvent(bundled);
+            await relations.removeEvent(bundled);
+            expect(target.getContent().body).toBe("original");
+        });
+
+        it("checks m.new_content only after the edit finishes decrypting", async () => {
+            const relations = new Relations("m.replace", "m.room.message", new TestClient(userId).client);
+            const target = makeTargetEvent();
+            await relations.setTargetEvent(target);
+            const edit = makeEditEvent("$edit", 2000);
+            delete edit.getContent()["m.new_content"];
+            vi.spyOn(edit, "isBeingDecrypted").mockReturnValue(true);
+            vi.spyOn(edit, "getDecryptionPromise").mockImplementation(async () => {
+                edit.getContent()["m.new_content"] = { body: "decrypted", msgtype: "m.text" };
+            });
+            await relations.addEvent(edit);
+            expect(target.getContent().body).toBe("decrypted");
+        });
+
+        it("keeps the previous edit if the newest one decrypts without m.new_content", async () => {
+            const relations = new Relations("m.replace", "m.room.message", new TestClient(userId).client);
+            const target = makeTargetEvent();
+            await relations.setTargetEvent(target);
+            const valid = makeEditEvent("$valid", 2000);
+            await relations.addEvent(valid);
+
+            const invalid = makeEditEvent("$invalid", 3000);
+            vi.spyOn(invalid, "isBeingDecrypted").mockReturnValue(true);
+            vi.spyOn(invalid, "getDecryptionPromise").mockImplementation(async () => {
+                delete invalid.getContent()["m.new_content"];
+            });
+            await relations.addEvent(invalid);
+
+            expect(target.replacingEvent()).toBe(valid);
+            expect(target.getContent().body).toBe("edited $valid");
+        });
+
+        it("should not let a slow-decrypting older edit overwrite a newer one", async () => {
+            const room = new Room(roomId, new TestClient(userId).client, userId);
+            const relations = new Relations("m.replace", "m.room.message", room);
+            const targetEvent = makeTargetEvent();
 
             await relations.setTargetEvent(targetEvent);
 
@@ -355,15 +440,7 @@ describe("Relations", function () {
         it("should apply an edit correctly when there is no concurrency", async () => {
             const room = new Room(roomId, new TestClient(userId).client, userId);
             const relations = new Relations("m.replace", "m.room.message", room);
-
-            const targetEvent = new MatrixEvent({
-                sender: userId,
-                type: "m.room.message",
-                event_id: targetEventId,
-                room_id: roomId,
-                origin_server_ts: 1000,
-                content: { body: "original", msgtype: "m.text" },
-            });
+            const targetEvent = makeTargetEvent();
 
             await relations.setTargetEvent(targetEvent);
 
