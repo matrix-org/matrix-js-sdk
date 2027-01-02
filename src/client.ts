@@ -4777,6 +4777,8 @@ export class MatrixClient extends TypedEventEmitter<EmittedEvents, ClientEventHa
                     if (res.state) {
                         const stateEvents = res.state.map(this.getEventMapper());
                         room.currentState.setUnknownStateEvents(stateEvents);
+                        // Prepended messages look up their senders in the state at the start of the timeline.
+                        room.oldState.setUnknownStateEvents(stateEvents);
                     }
 
                     const [timelineEvents, threadedEvents, unknownRelations] =
