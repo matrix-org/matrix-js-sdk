@@ -269,13 +269,16 @@ describe("MatrixClient room timelines", function () {
 
     describe("paginated events", function () {
         let sbEvents: Partial<IEvent>[];
+        let sbState: Partial<IEvent>[] | undefined;
         const sbEndTok = "pagin_end";
 
         beforeEach(function () {
             sbEvents = [];
+            sbState = undefined;
             httpBackend!.when("GET", "/messages").respond(200, function () {
                 return {
                     chunk: sbEvents,
+                    state: sbState,
                     start: "pagin_start",
                     end: sbEndTok,
                 };
@@ -302,6 +305,27 @@ describe("MatrixClient room timelines", function () {
             });
             await httpBackend!.flush("/sync", 1);
             await didPaginatePromise;
+        });
+
+        it("should use lazy-loaded members for older messages without replacing known names", async () => {
+            const carol = "@carol:localhost";
+            sbState = [
+                utils.mkMembership({ room: roomId, user: carol, mship: KnownMembership.Join, name: "Carol" }),
+                utils.mkMembership({ room: roomId, user: otherUserId, mship: KnownMembership.Join, name: "Old Bob" }),
+            ];
+            sbEvents = [
+                utils.mkMessage({ room: roomId, user: otherUserId, msg: "Hi Carol" }),
+                utils.mkMessage({ room: roomId, user: carol, msg: "Hi Bob" }),
+            ];
+
+            await httpBackend!.flush("/sync", 2);
+            const room = client!.getRoom(roomId)!;
+            await Promise.all([client!.scrollback(room), httpBackend!.flush("/messages", 1)]);
+
+            expect(room.timeline[0].sender?.name).toBe("Carol");
+            expect(room.timeline[1].sender?.name).toBe("Bob");
+            expect(room.currentState.getMember(carol)?.name).toBe("Carol");
+            expect(room.currentState.getMember(otherUserId)?.name).toBe("Bob");
         });
 
         it("should set the right event.sender values", async () => {
